@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 mod skill_catalog;
 
 #[path = "manager_errors.rs"]
@@ -19,6 +20,11 @@ pub use remote_mutations::RemotePluginUninstallOutcome;
 mod marketplace_context;
 pub use marketplace_context::PluginMarketplaceContext;
 pub use marketplace_context::PluginMarketplaceScope;
+mod local_marketplace_catalog;
+pub use local_marketplace_catalog::{
+    LocalMarketplaceFilter, LocalMarketplacePage, LocalMarketplacePageError,
+    LocalMarketplacePageRequest, LocalMarketplaceSource, LocalMarketplaceSources,
+};
 
 use super::LoadedPlugin;
 use super::PluginLoadOutcome;
@@ -56,6 +62,7 @@ use crate::marketplace::MarketplaceListError;
 use crate::marketplace::MarketplaceListOutcome;
 use crate::marketplace::MarketplacePlugin;
 use crate::marketplace::MarketplacePluginAuthPolicy;
+use crate::marketplace::MarketplacePluginEntry;
 use crate::marketplace::MarketplacePluginManifestFallback;
 use crate::marketplace::MarketplacePluginPolicy;
 use crate::marketplace::MarketplacePluginSource;
@@ -91,10 +98,12 @@ use crate::remote_plugin_id_resolver::RemoteInstalledPluginsSnapshot;
 use crate::remote_plugin_id_resolver::RemotePluginIdResolver;
 use crate::remote_plugin_id_resolver::persisted_remote_plugin_id_for_installation;
 use crate::skill_snapshots::new_plugin_skill_snapshots;
+use crate::startup_sync::CuratedSyncStatus;
 use crate::startup_sync::OPENAI_PLUGINS_GIT_URL;
 use crate::startup_sync::curated_plugins_api_marketplace_path;
 use crate::startup_sync::curated_plugins_repo_path;
 use crate::startup_sync::read_curated_plugins_sha;
+use crate::startup_sync::report_curated_sync;
 use crate::startup_sync::sync_openai_plugins_repo;
 use crate::store::PluginInstallResult as StorePluginInstallResult;
 use crate::store::PluginStore;
@@ -708,6 +717,7 @@ impl From<PluginDetail> for PluginCapabilitySummary {
 
 pub struct PluginsManager {
     codex_home: PathBuf,
+    curated_repo_sync_enabled: AtomicBool,
     store: PluginStore,
     featured_plugin_ids_cache: RwLock<Option<CachedFeaturedPluginIds>>,
     recommended_plugins_cache: Mutex<HashMap<PluginServiceCacheKey, Arc<RecommendationCacheEntry>>>,
@@ -983,6 +993,7 @@ impl PluginsManager {
             ToolSuggestMetadataCache::new(Arc::clone(&store.manifest_cache));
         Self {
             codex_home,
+            curated_repo_sync_enabled: AtomicBool::new(true),
             store,
             featured_plugin_ids_cache: RwLock::new(None),
             recommended_plugins_cache: Mutex::new(HashMap::new()),
@@ -1029,13 +1040,20 @@ impl PluginsManager {
         config.remote_plugin_enabled && self.auth_mode().is_some_and(AuthMode::uses_codex_backend)
     }
 
+    /// Disables future curated repository syncs for this manager without disabling installed plugins.
+    pub fn disable_curated_repo_sync(&self) {
+        self.curated_repo_sync_enabled
+            .store(false, Ordering::Release);
+    }
+
     /// Starts the local curated marketplace sync when the remote catalog is unavailable.
     pub fn maybe_start_curated_repo_sync_for_config(
         self: &Arc<Self>,
         config: &PluginsConfigInput,
         on_effective_plugins_changed: Option<EffectivePluginsChangedCallback>,
     ) {
-        if config.plugins_enabled
+        if self.curated_repo_sync_enabled.load(Ordering::Acquire)
+            && config.plugins_enabled
             && !self.remote_global_catalog_active(config)
             && MarketplacePolicy::from_requirements(config.config_layer_stack.requirements())
                 .validate_git_source(OPENAI_PLUGINS_GIT_URL, /*ref_name*/ None)
@@ -2949,50 +2967,7 @@ impl PluginsManager {
                             .is_none_or(|s| s.plugin_ids.insert(key.clone()))
                     })
                     .map(|(plugin_key, entry)| {
-                        let plugin_id = entry.id.clone();
-                        let plugin = MarketplacePlugin::from(
-                            entry.load_manifest(&self.store.manifest_cache),
-                        );
-                        let installed = plugin_states.installed.contains(&plugin_key);
-                        let installed_version = installed
-                            .then(|| self.store.active_plugin_version(&plugin_id))
-                            .flatten();
-                        let enabled = plugin_states.enabled.contains(&plugin_key);
-                        let mut interface = plugin.interface;
-                        let mut local_version = plugin.local_version;
-                        let manifest_fallback = plugin.manifest_fallback;
-                        if installed
-                            && plugin.source.is_install_materialized()
-                            && let Some(plugin_root) = self.store.active_plugin_root(&plugin_id)
-                            && let Some(manifest) = self
-                                .store
-                                .manifest_cache
-                                .load(plugin_root.as_path())
-                                .map(|loaded| loaded.manifest)
-                        {
-                            local_version = manifest.version.clone();
-                            let marketplace_category = interface
-                                .as_ref()
-                                .and_then(|interface| interface.category.clone());
-                            interface = plugin_interface_with_marketplace_category(
-                                manifest.interface,
-                                marketplace_category,
-                            );
-                        }
-
-                        ConfiguredMarketplacePlugin {
-                            id: plugin_key,
-                            installed_version,
-                            installed,
-                            enabled,
-                            name: plugin.name,
-                            local_version,
-                            source: plugin.source,
-                            policy: plugin.policy,
-                            keywords: plugin.keywords,
-                            interface,
-                            manifest_fallback,
-                        }
+                        self.resolve_marketplace_entry(plugin_key, entry, plugin_states)
                     })
                     .collect::<Vec<_>>();
 
@@ -3009,6 +2984,52 @@ impl PluginsManager {
             marketplaces,
             errors,
         })
+    }
+
+    fn resolve_marketplace_entry(
+        &self,
+        plugin_key: String,
+        entry: MarketplacePluginEntry,
+        plugin_states: &ConfiguredPluginStates,
+    ) -> ConfiguredMarketplacePlugin {
+        let plugin_id = entry.id.clone();
+        let plugin = MarketplacePlugin::from(entry.load_manifest(&self.store.manifest_cache));
+        let installed = plugin_states.installed.contains(&plugin_key);
+        let installed_version = installed
+            .then(|| self.store.active_plugin_version(&plugin_id))
+            .flatten();
+        let mut interface = plugin.interface;
+        let mut local_version = plugin.local_version;
+        if installed
+            && plugin.source.is_install_materialized()
+            && let Some(plugin_root) = self.store.active_plugin_root(&plugin_id)
+            && let Some(manifest) = self
+                .store
+                .manifest_cache
+                .load(plugin_root.as_path())
+                .map(|loaded| loaded.manifest)
+        {
+            local_version = manifest.version.clone();
+            let marketplace_category = interface
+                .as_ref()
+                .and_then(|interface| interface.category.clone());
+            interface =
+                plugin_interface_with_marketplace_category(manifest.interface, marketplace_category);
+        }
+
+        ConfiguredMarketplacePlugin {
+            enabled: plugin_states.enabled.contains(&plugin_key),
+            id: plugin_key,
+            installed_version,
+            installed,
+            name: plugin.name,
+            local_version,
+            source: plugin.source,
+            policy: plugin.policy,
+            keywords: plugin.keywords,
+            interface,
+            manifest_fallback: plugin.manifest_fallback,
+        }
     }
 
     pub fn discover_marketplaces_for_config(
@@ -3754,6 +3775,7 @@ impl PluginsManager {
         if CURATED_REPO_SYNC_STARTED.swap(true, Ordering::SeqCst) {
             return;
         }
+        report_curated_sync(CuratedSyncStatus::Checking);
         let on_effective_plugins_changed =
             on_effective_plugins_changed.map(plugin_change_callback_for_worker);
         let manager = Arc::clone(self);
@@ -3763,6 +3785,7 @@ impl PluginsManager {
             .spawn(move || {
                 match sync_openai_plugins_repo(codex_home.as_path(), http_client_factory) {
                     Ok(curated_plugin_version) => {
+                        report_curated_sync(CuratedSyncStatus::Updating);
                         let configured_curated_plugin_ids =
                             configured_curated_plugin_ids_from_codex_home(codex_home.as_path());
                         match refresh_curated_plugin_cache(
@@ -3775,21 +3798,25 @@ impl PluginsManager {
                                     cache_refreshed,
                                     on_effective_plugins_changed.as_ref(),
                                 );
+                                report_curated_sync(CuratedSyncStatus::Ready);
                             }
                             Err(err) => {
                                 manager.clear_cache();
+                                report_curated_sync(CuratedSyncStatus::Failed);
                                 CURATED_REPO_SYNC_STARTED.store(false, Ordering::SeqCst);
                                 warn!("failed to refresh curated plugin cache after sync: {err}");
                             }
                         }
                     }
                     Err(err) => {
+                        report_curated_sync(CuratedSyncStatus::Failed);
                         CURATED_REPO_SYNC_STARTED.store(false, Ordering::SeqCst);
                         warn!("failed to sync curated plugins repo: {err}");
                     }
                 }
             })
         {
+            report_curated_sync(CuratedSyncStatus::Failed);
             CURATED_REPO_SYNC_STARTED.store(false, Ordering::SeqCst);
             warn!("failed to start curated plugins repo sync task: {err}");
         }

@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 //! Durable, storage-neutral user-message queue and idle dispatch.
 
 use std::sync::Arc;
@@ -7,6 +8,7 @@ use codex_extension_api::ExtensionRegistryBuilder;
 mod service;
 
 pub use service::EnqueueRequest;
+pub use service::QueueDispatchAdmission;
 pub use service::QueueServiceError;
 pub use service::QueuedItem;
 pub use service::QueuedItemService;

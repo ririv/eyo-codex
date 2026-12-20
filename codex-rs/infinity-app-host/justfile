@@ -1,0 +1,69 @@
+set working-directory := ".."
+
+android-update: android-update-full
+
+android-update-full: android-build-full (android-bindgen android_root / "app/src/full/jniLibs/arm64-v8a/libinfinity_app_host.so")
+
+android-update-play: android-build-play (android-bindgen android_root / "app/src/play/jniLibs/arm64-v8a/libinfinity_app_host.so")
+
+android-check:
+    @command -v cargo-ndk >/dev/null 2>&1 || (echo "Error: cargo-ndk is not installed."; echo "Run: cargo install cargo-ndk"; exit 1)
+    CARGO_TARGET_DIR={{quote(cargo_target_dir)}} CARGO_INCREMENTAL=0 cargo ndk --link-builtins -t arm64-v8a check -p infinity-app-host -p codex-app-server --features infinity-app-host/native-code-mode
+
+android-build: android-build-full
+
+android-build-full: (android-build-variant "native-code-mode,plugin-host-v8" "release" (android_root / "app/src/full/jniLibs"))
+
+android-build-play: (android-build-variant "native-code-mode" "release" (android_root / "app/src/play/jniLibs"))
+
+# 日常验证和绑定生成使用 Debug，不写入 APK 的 JNI 目录。
+android-build-dev: (android-build-variant "native-code-mode,plugin-host-v8" "dev" "")
+
+[private]
+android-build-variant features profile jni_output:
+    @command -v cargo-ndk >/dev/null 2>&1 || (echo "Error: cargo-ndk is not installed."; echo "Run: cargo install cargo-ndk"; exit 1)
+    @set -e; rusty_v8_version="$(python3 infinity-app-host/scripts/current_rusty_v8_version.py)"; \
+      if test -n "${RUSTY_V8_ARCHIVE:-}" || test -n "${RUSTY_V8_SRC_BINDING_PATH:-}"; then \
+        rusty_v8_archive="${RUSTY_V8_ARCHIVE:?RUSTY_V8_ARCHIVE must be supplied together with RUSTY_V8_SRC_BINDING_PATH}"; \
+        rusty_v8_src_binding="${RUSTY_V8_SRC_BINDING_PATH:?RUSTY_V8_SRC_BINDING_PATH must be supplied together with RUSTY_V8_ARCHIVE}"; \
+      else \
+        rusty_v8_dir="{{infinity_artifacts_root}}/rusty-v8/$rusty_v8_version/aarch64-linux-android"; \
+        rusty_v8_archive="$rusty_v8_dir/librusty_v8_ptrcomp_sandbox_release_aarch64-linux-android.a"; \
+        rusty_v8_src_binding="$rusty_v8_dir/src_binding_ptrcomp_sandbox_release_aarch64-linux-android.rs"; \
+      fi; \
+      test -f "$rusty_v8_archive" || (echo "Error: rusty_v8 $rusty_v8_version Android archive not found at $rusty_v8_archive"; exit 1); \
+      test -f "$rusty_v8_src_binding" || (echo "Error: rusty_v8 $rusty_v8_version Android binding not found at $rusty_v8_src_binding"; exit 1); \
+      set -- cargo ndk --link-builtins -t arm64-v8a; \
+      if test -n {{quote(jni_output)}}; then set -- "$@" -o {{quote(jni_output)}}; fi; \
+      set -- "$@" build --lib -p infinity-app-host --features '{{features}}'; \
+      if test '{{profile}}' = release; then set -- "$@" --release; fi; \
+      CARGO_TARGET_DIR={{quote(cargo_target_dir)}} RUSTY_V8_ARCHIVE="$rusty_v8_archive" RUSTY_V8_SRC_BINDING_PATH="$rusty_v8_src_binding" "$@"
+
+android-bindgen library:
+    @set -e; test -f {{quote(library)}} || (echo "Error: Android native library not found: "{{quote(library)}}; exit 1); \
+      tmp_dir="$(mktemp -d)"; \
+      cargo run --target-dir {{quote(cargo_target_dir)}} -p infinity-app-host --bin uniffi-bindgen -- generate --metadata-no-deps --no-format --language kotlin --out-dir "$tmp_dir" {{quote(library)}}; \
+      found_kt="$(find "$tmp_dir" -name infinity_app_host.kt | head -n 1)"; \
+      test -n "$found_kt" || (echo "Error: Generated infinity_app_host.kt not found"; exit 1); \
+      grep -q 'createWithNativeCodeMode' "$found_kt" || (echo "Error: Android library metadata does not contain native Code Mode"; exit 1); \
+      if grep -q 'createWithCodeMode\|CodeModePlatformCallback\|createWithWebviewCodeMode' "$found_kt"; then echo "Error: Android library metadata contains a WebView Code Mode entry"; exit 1; fi; \
+      mkdir -p {{quote(android_kotlin_out)}}; \
+      cp "$found_kt" {{quote(android_kotlin_out / "infinity_app_host.kt")}}; \
+      rm -rf "$tmp_dir"
+
+desktop-build:
+    python3 infinity-app-host/scripts/build_desktop_code_mode_host.py
+    if [ "$(uname)" = "Darwin" ]; then codesign --force --sign - target/debug/ui_ws_server target/debug/codex-code-mode-host; fi
+
+# desktop 的检查也必须准备 sandbox V8 归档与绑定，不能直接运行裸 cargo check。
+desktop-check:
+    python3 infinity-app-host/scripts/build_desktop_code_mode_host.py --check
+
+desktop-build-release:
+    python3 infinity-app-host/scripts/build_desktop_code_mode_host.py --release
+
+infinity_root := justfile_directory() + "/../../../.."
+infinity_artifacts_root := infinity_root + "/artifacts"
+android_root := infinity_root / "apps/android-app"
+android_kotlin_out := android_root + "/uniffi-bindings/src/main/java/uniffi/infinity_app_host"
+cargo_target_dir := parent_directory(justfile_directory()) / "target"

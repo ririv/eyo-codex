@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 use std::collections::HashMap;
 use std::future::Future;
 use std::sync::Arc;
@@ -98,7 +99,6 @@ use codex_goal_extension::GoalService;
 use codex_home::CodexHomeUserInstructionsProvider;
 use codex_login::AuthManager;
 use codex_mcp::ParentMcpBindings;
-use codex_models_manager::manager::ModelCatalogSettings;
 use codex_otel::auth_storage::AuthStorageOriginator;
 use codex_protocol::ThreadId;
 use codex_protocol::mcp::ClientMcpExtensions;
@@ -325,6 +325,13 @@ impl MessageProcessor {
     /// Create a new `MessageProcessor`, retaining a handle to the outgoing
     /// `Sender` so handlers can enqueue messages to be written to stdout.
     pub(crate) fn new(args: MessageProcessorArgs) -> Self {
+        Self::new_with_hooks(args, Arc::new(crate::host_hooks::DefaultHooks))
+    }
+
+    pub(crate) fn new_with_hooks(
+        args: MessageProcessorArgs,
+        hooks: Arc<dyn crate::host_hooks::AppServerHooks>,
+    ) -> Self {
         let MessageProcessorArgs {
             cloud_skill_provider,
             outgoing,
@@ -404,17 +411,20 @@ impl MessageProcessor {
         let sample_responses = Arc::new(crate::thread_sample::SampleResponseRegistry::default());
         let thread_manager = Arc::new_cyclic(|thread_manager| {
             queue_service = queue_store.map(|queue| {
-                Arc::new(QueuedItemService::new(
-                    queue,
-                    thread_manager.clone(),
-                    Arc::clone(&extension_event_sink),
-                ))
+                Arc::new(
+                    QueuedItemService::new(
+                        queue,
+                        thread_manager.clone(),
+                        Arc::clone(&extension_event_sink),
+                    )
+                    .with_dispatch_admission(hooks.queue_dispatch_admission()),
+                )
             });
             let startup = codex_core::build_startup_models_with_runtime_auth(
                 config.as_ref(),
                 auth_manager.clone(),
                 installation_id,
-                Arc::new(ModelCatalogSettings::disk(config.codex_home.to_path_buf())),
+                hooks.model_catalog_factory(config.as_ref()),
                 runtime_auth_slot.unwrap_or_default(),
             );
             let manager = ThreadManager::new(
@@ -437,11 +447,10 @@ impl MessageProcessor {
                         environment_manager: Arc::clone(&environment_manager_for_extensions),
                         executor_skill_provider: Arc::clone(&executor_skill_provider),
                         cloud_skill_provider: cloud_skill_provider.clone(),
-                        git_attribution_base_url: config.chatgpt_base_url.clone(),
-                        http_client_factory: config.http_client_factory(),
                         queue_service: queue_service.clone(),
                         turn_start_admission: Some(Arc::clone(&turn_start_admission)),
                     },
+                    hooks.as_ref(),
                 ),
                 Arc::new(CodexHomeUserInstructionsProvider::new(
                     config.codex_home.clone(),
@@ -468,6 +477,13 @@ impl MessageProcessor {
                 None => manager,
             }
         });
+        hooks.thread_manager_created(
+            Arc::clone(&thread_manager),
+            Arc::clone(&auth_manager),
+            Arc::clone(&config),
+            Arc::clone(&thread_store),
+            state_db.clone(),
+        );
         let runtime_auth = thread_manager.runtime_auth_manager();
         let model_catalog = Arc::new(crate::model_catalog::ModelCatalog::new(
             config_manager.clone(),
@@ -721,6 +737,87 @@ impl MessageProcessor {
         self.apps_processor.shutdown();
         self.models_refresh_worker.shutdown();
         self.skills_watcher.shutdown();
+    }
+
+    async fn prepare_idle_thread_removal(
+        &self,
+        thread_id: codex_protocol::ThreadId,
+        mcp: crate::host_hooks::ThreadReloadMcpPolicy,
+    ) -> Result<Option<codex_core::ThreadMcpReload>, JSONRPCErrorError> {
+        if let Ok(thread) = self
+            .thread_processor
+            .thread_manager
+            .get_thread(thread_id)
+            .await
+            && matches!(
+                thread.agent_status().await,
+                codex_protocol::protocol::AgentStatus::Running
+            )
+        {
+            return Err(invalid_request("cannot unload a running thread"));
+        }
+        self.thread_processor
+            .prepare_thread_for_reload(thread_id, mcp)
+            .await
+    }
+
+    pub(crate) async fn reload_thread(
+        self: &Arc<Self>,
+        request_id: ConnectionRequestId,
+        params: codex_app_server_protocol::ThreadResumeParams,
+        mcp: crate::host_hooks::ThreadReloadMcpPolicy,
+    ) -> Result<(), JSONRPCErrorError> {
+        let thread_id = codex_protocol::ThreadId::from_string(&params.thread_id)
+            .map_err(|error| invalid_request(error.to_string()))?;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let processor = Arc::clone(self);
+        self.request_serialization_queues
+            .enqueue_background(
+                RequestSerializationQueueKey::Thread {
+                    thread_id: thread_id.to_string(),
+                },
+                crate::request_serialization::RequestSerializationAccess::Exclusive,
+                async move {
+                    let result = async {
+                        let client_extensions = match processor
+                            .thread_processor
+                            .thread_manager
+                            .get_thread(thread_id)
+                            .await
+                        {
+                            Ok(thread) => thread.client_mcp_extensions(),
+                            Err(_) => ClientMcpExtensions::default(),
+                        };
+                        let mcp_reload = processor
+                            .prepare_idle_thread_removal(thread_id, mcp)
+                            .await?;
+                        if let Some(response) = processor
+                            .thread_processor
+                            .thread_resume_with_provider_policy(
+                                ThreadResumeTarget::Client(request_id.clone()),
+                                params,
+                                None,
+                                None,
+                                client_extensions,
+                                crate::config_manager::ResumeProviderPolicy::Requested,
+                                mcp_reload,
+                            )
+                            .await?
+                        {
+                            processor
+                                .outgoing
+                                .send_response_as(request_id, response)
+                                .await;
+                        }
+                        Ok(())
+                    }
+                    .await;
+                    let _ = tx.send(result);
+                },
+            )
+            .await;
+        rx.await
+            .map_err(|_| internal_error("thread reload task closed"))?
     }
 
     pub(crate) async fn process_request(

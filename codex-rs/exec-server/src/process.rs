@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
@@ -71,7 +72,7 @@ pub enum ExecProcessEvent {
 /// output bytes: count protects against many tiny events, while bytes protects
 /// against a few very large output chunks.
 #[derive(Clone)]
-pub(crate) struct ExecProcessEventLog {
+pub struct ExecProcessEventLog {
     inner: Arc<ExecProcessEventLogInner>,
 }
 
@@ -112,7 +113,7 @@ impl ExecProcessEvent {
 }
 
 impl ExecProcessEventLog {
-    pub(crate) fn new(event_capacity: usize, byte_capacity: usize) -> Self {
+    pub fn new(event_capacity: usize, byte_capacity: usize) -> Self {
         let (live_tx, _live_rx) = broadcast::channel(event_capacity);
         Self {
             inner: Arc::new(ExecProcessEventLogInner {
@@ -133,7 +134,7 @@ impl ExecProcessEventLog {
         self.inner.exit_reported.load(Ordering::Acquire)
     }
 
-    pub(crate) fn publish(&self, event: ExecProcessEvent) {
+    pub fn publish(&self, event: ExecProcessEvent) {
         let mut history = self
             .inner
             .history
@@ -155,7 +156,7 @@ impl ExecProcessEventLog {
         let _ = self.inner.live_tx.send(event);
     }
 
-    pub(crate) fn subscribe(&self) -> ExecProcessEventReceiver {
+    pub fn subscribe(&self) -> ExecProcessEventReceiver {
         let history = self
             .inner
             .history
@@ -262,6 +263,16 @@ pub struct ExecStartOptions {
 }
 
 pub trait ExecBackend: Send + Sync {
+    /// 此后端能否在所属环境中启动进程。
+    fn supports_process_execution(&self) -> bool {
+        true
+    }
+
+    /// Supplies a foreground command runner without advertising OS process support.
+    fn embedded_command_runner(&self) -> Option<&dyn EmbeddedCommandRunner> {
+        None
+    }
+
     fn start(&self, params: ExecParams) -> ExecBackendFuture<'_>;
 
     /// Captures a local shell snapshot without starting the requested command.
@@ -296,6 +307,11 @@ pub trait ExecBackend: Send + Sync {
         self.start(params)
     }
 }
+
+mod embedded;
+pub use embedded::EmbeddedCommandOutput;
+pub use embedded::EmbeddedCommandRunner;
+pub use embedded::EmbeddedExecutionProfile;
 
 pub type ExecBackendFuture<'a> =
     Pin<Box<dyn Future<Output = Result<StartedExecProcess, ExecServerError>> + Send + 'a>>;

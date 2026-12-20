@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 //! Captures a fixed tail and reads its original-record suffix through one rollout reader.
 //! Unfinished lines are excluded; suffix reads require contiguous, complete records.
 
@@ -15,7 +16,7 @@ use codex_rollout::ReverseJsonlScanner;
 use codex_rollout::RolloutItem;
 use codex_rollout::ScanOutcome;
 use codex_rollout::open_rollout_seekable_reader;
-use codex_rollout::parse_rollout_line_bytes;
+use codex_rollout::parse_rollout_line_bytes_at;
 
 use super::LocalThreadStore;
 use super::thread_rollout_resolver;
@@ -47,7 +48,7 @@ pub(super) async fn read(
         let mut file = open_rollout_seekable_reader(&source.path, || stop.is_closed())?;
         let mut header = Vec::new();
         BufReader::new(&mut file).read_until(b'\n', &mut header)?;
-        let line = parse_rollout_line_bytes(&header).map_err(io::Error::other)?;
+        let line = parse_rollout_line_bytes_at(&source.path, &header).map_err(io::Error::other)?;
         let RolloutItem::SessionMeta(meta) = line.item else {
             return Err(io::Error::other("original history has no session header"));
         };
@@ -77,7 +78,9 @@ pub(super) async fn read(
                 let end_byte_offset = complete_end(&mut file)?;
                 let end_ordinal_exclusive = {
                     let mut scanner = ReverseJsonlScanner::new_at(&mut file, end_byte_offset)?;
-                    let Some(ScanOutcome::Parsed(last)) = scanner.scan_next_rollout_line()? else {
+                    let Some(ScanOutcome::Parsed(last)) =
+                        scanner.scan_next_rollout_line_at(&source.path)?
+                    else {
                         return Err(io::Error::other("original history has an invalid tail"));
                     };
                     last.ordinal
@@ -115,7 +118,8 @@ pub(super) async fn read(
                     if !bytes.ends_with(b"\n") {
                         return Err(io::Error::other("original history record is incomplete"));
                     }
-                    let line = parse_rollout_line_bytes(&bytes).map_err(io::Error::other)?;
+                    let line = parse_rollout_line_bytes_at(&source.path, &bytes)
+                        .map_err(io::Error::other)?;
                     if line.ordinal != Some(position.end_ordinal_exclusive) {
                         return Err(io::Error::other("original history ordinal changed"));
                     }

@@ -1,4 +1,6 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 use super::ConfiguredGitMarketplace;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use super::git::CloneReference;
 use codex_config::types::MarketplaceSourceType;
 use serde::Deserialize;
@@ -73,6 +75,7 @@ pub(super) fn installed_marketplace_metadata_matches(
     snapshot.metadata.as_ref() == Some(&installed_marketplace_metadata(marketplace, revision))
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 impl InstalledMarketplaceSnapshot {
     /// Selects a self-contained Git object store and the commit Codex installed from this source.
     pub(super) fn git_reference(

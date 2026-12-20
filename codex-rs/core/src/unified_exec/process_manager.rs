@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 use crate::unified_exec::output::CapturedStream;
 use rand::Rng;
 use std::cmp::Reverse;
@@ -1585,17 +1586,40 @@ impl UnifiedExecProcessManager {
                     proxy_settings_mode: windows_sandbox_proxy_settings_mode,
                     filesystem_overrides: request.windows_sandbox_filesystem_overrides.as_ref(),
                 });
+        let local_spawn = tool_ctx.and_then(|ctx| {
+            ctx.session
+                .services
+                .thread_extension_data
+                .get::<Arc<dyn infinity_exec_hooks::local::LocalProcessSpawnProvider>>()
+                .map(|provider| {
+                    infinity_exec_hooks::local::LocalProcessSpawnContext::new(
+                        ctx.session.thread_id,
+                        Arc::clone(provider.as_ref()),
+                    )
+                })
+        });
+        let preparation = infinity_exec_hooks::local::LocalProcessSpawnPreparation::prepare(
+            local_spawn.as_ref(),
+            request.env(),
+        )
+        .map_err(UnifiedExecError::create_process)?;
+        let inherited_fds = request
+            .attachments()
+            .iter()
+            .chain(&preparation.descriptors)
+            .copied()
+            .collect::<Vec<_>>();
         let spawn_result = codex_sandboxing::spawn_process(codex_sandboxing::SpawnRequest {
             program,
             args,
             cwd: native_cwd.as_path(),
-            env: request.env(),
+            env: &preparation.environment,
             arg0: request.arg0(),
             sandbox: request.sandbox(),
             windows_sandbox,
             tty,
             stdin_open: tty,
-            inherited_fds: codex_utils_pty::ChildFds::Attached(request.attachments()),
+            inherited_fds: codex_utils_pty::ChildFds::Attached(&inherited_fds),
         })
         .await;
         let spawned =

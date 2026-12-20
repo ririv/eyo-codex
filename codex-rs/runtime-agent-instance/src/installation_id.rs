@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 use std::fs::OpenOptions;
 use std::io::Read;
 use std::io::Result;
@@ -29,14 +30,14 @@ pub async fn resolve_installation_id(codex_home: &AbsolutePathBuf) -> Result<Str
         }
 
         let mut file = options.open(&path)?;
-        file.lock_shared()?;
+        infinity_file_lock::lock_shared(&file)?;
         let mut contents = String::new();
         file.read_to_string(&mut contents)?;
         if Uuid::parse_str(contents.trim()).is_err() {
             // Another process can initialize the ID while we switch locks. Read it again
             // under the exclusive lock before deciding whether to create a new one.
-            file.unlock()?;
-            file.lock()?;
+            infinity_file_lock::unlock(&file)?;
+            infinity_file_lock::lock(&file)?;
             file.seek(SeekFrom::Start(0))?;
             contents.clear();
             file.read_to_string(&mut contents)?;

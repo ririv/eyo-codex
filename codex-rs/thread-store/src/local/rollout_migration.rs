@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 //! Orchestrates legacy rollout migration into paginated history.
 //!
 //! This is the high-level migration state machine: find rollout files, decide whether each one is
@@ -732,7 +733,7 @@ impl LocalThreadStore {
         // instead of buffering the prefix in memory.
         let canonical_session_meta = loop {
             let record = with_failure_reason(
-                read_rollout_record(&mut source, &mut bytes).await,
+                read_rollout_record(source_path, &mut source, &mut bytes).await,
                 RolloutMigrationFailureReason::RolloutReadFailed,
             )?
             .ok_or_else(|| {
@@ -885,7 +886,7 @@ impl LocalThreadStore {
         let mut source = BufReader::with_capacity(PROJECTION_BATCH_BYTES as usize, source_file);
         let mut bytes = Vec::new();
         let mut planner = RollbackPlanner::new();
-        while let Some(record) = read_rollout_record(&mut source, &mut bytes).await? {
+        while let Some(record) = read_rollout_record(source_path, &mut source, &mut bytes).await? {
             limiter.account(record.byte_count).await;
             if let Some(line) = record.line {
                 planner.observe(&line)?;
@@ -938,7 +939,7 @@ impl LocalThreadStore {
             .await
             .map_err(migration_error)?;
         let mut staged = BufWriter::with_capacity(PROJECTION_BATCH_BYTES as usize, staged_file);
-        let mut canonicalizer = LegacyRolloutCanonicalizer::new(input.thread_id);
+        let mut canonicalizer = LegacyRolloutCanonicalizer::new(input.thread_id, input.staged_path);
         let written = canonicalizer
             .write_head_session_meta(input.canonical_session_meta.clone(), &mut staged)
             .await?;
@@ -986,14 +987,16 @@ impl LocalThreadStore {
         let mut staged = BufWriter::with_capacity(PROJECTION_BATCH_BYTES as usize, staged_file);
         let mut bytes = Vec::new();
         let mut parsed_record_index = 0_usize;
-        let mut canonicalizer = LegacyRolloutCanonicalizer::new(input.thread_id);
+        let mut canonicalizer = LegacyRolloutCanonicalizer::new(input.thread_id, input.staged_path);
         let written = canonicalizer
             .write_head_session_meta(input.canonical_session_meta.clone(), &mut staged)
             .await?;
         limiter.account(written).await;
         let mut last_timestamp = input.canonical_session_meta.timestamp.clone();
 
-        while let Some(record) = read_rollout_record(&mut source, &mut bytes).await? {
+        while let Some(record) =
+            read_rollout_record(input.source_path, &mut source, &mut bytes).await?
+        {
             limiter.account(record.byte_count).await;
             let Some(line) = record.line else {
                 continue;
@@ -1195,7 +1198,9 @@ impl LocalThreadStore {
         let mut batch_start = 0_u64;
         let mut offset = 0_u64;
 
-        while let Some(record) = read_rollout_record(&mut reader, &mut line_bytes).await? {
+        while let Some(record) =
+            read_rollout_record(rollout_path, &mut reader, &mut line_bytes).await?
+        {
             let next_offset = offset
                 .checked_add(record.byte_count)
                 .ok_or_else(|| migration_error("staged rollout byte offset overflow"))?;
@@ -1265,6 +1270,7 @@ impl LocalThreadStore {
 }
 
 async fn read_rollout_record(
+    path: &Path,
     reader: &mut BufReader<File>,
     bytes: &mut Vec<u8>,
 ) -> ThreadStoreResult<Option<RolloutRecord>> {
@@ -1301,7 +1307,7 @@ async fn read_rollout_record(
     }
     // Legacy records do not have ordinals, so malformed complete records cannot be repaired.
     // Skip them and let the next newline-delimited record resynchronize the stream.
-    let line = line_parser::parse_legacy_rollout_line(bytes).unwrap_or(None);
+    let line = line_parser::parse_legacy_rollout_line(path, bytes).unwrap_or(None);
     Ok(Some(RolloutRecord {
         line,
         byte_count: byte_count as u64,

@@ -1,0 +1,15 @@
+[package]
+edition.workspace = true
+name = "infinity-runtime-provider"
+publish = false
+version = "0.1.0"
+
+[lints]
+workspace = true
+
+[dependencies]
+infinity-runtime-provider-protocol = { path = "../infinity-runtime-provider-protocol" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["io-std", "io-util", "macros", "process", "rt-multi-thread", "sync"] }
+uuid = { workspace = true, features = ["v4"] }

@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 //! Reads durable history into bounded batches ending at complete records, each with a checkpoint.
 
 use std::io::BufRead;
@@ -257,7 +258,7 @@ fn read_projection_batches(
             }
         };
         let raw_ordinal = value.get("ordinal").and_then(serde_json::Value::as_u64);
-        let line = match codex_rollout::decode_rollout_line(value) {
+        let line = match codex_rollout::decode_rollout_line_at(rollout_path, value) {
             Ok(line) => line,
             Err(err) => {
                 warn!(

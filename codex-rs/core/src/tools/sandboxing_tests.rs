@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 use super::*;
 use crate::sandboxing::SandboxPermissions;
 use crate::tools::hook_names::HookToolName;
@@ -416,6 +417,7 @@ async fn exec_server_env_keeps_command_native_and_carries_sandbox_context() {
                     expiration: crate::exec::ExecExpiration::DefaultTimeout,
                     capture_policy: crate::exec::ExecCapturePolicy::ShellTool,
                 },
+                codex_exec_server::ProcessFileSystemIsolation::PerCommand,
             )
             .await
     };

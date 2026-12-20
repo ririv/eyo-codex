@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 //! Serializes cooperating processes' credential commits, including compare-and-save.
 //! Saved-login transactions take the legacy writer lock before the resolved file lock.
 //! The stable sidecar is never renamed or removed; network requests never hold it.
@@ -89,7 +90,7 @@ impl CommittedStorage {
         let file = options.open(path)?;
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
-            match file.try_lock() {
+            match infinity_file_lock::try_lock(&file) {
                 Ok(()) => return Ok(Some(file)),
                 Err(TryLockError::WouldBlock) if Instant::now() < deadline => {
                     std::thread::sleep(Duration::from_millis(10))

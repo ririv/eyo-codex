@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 use std::fs::File;
 use std::io;
 use std::io::BufRead;
@@ -66,7 +67,7 @@ pub(crate) fn ordinal_state_for_rollout(
 
     let mut scanner = ReverseJsonlScanner::new(file)?;
     let record = loop {
-        match scanner.scan_next_rollout_line()? {
+        match scanner.scan_next_rollout_line_at(path)? {
             Some(ScanOutcome::Parsed(record)) => break record,
             Some(ScanOutcome::Rejected(_)) => continue,
             None => {
@@ -110,7 +111,7 @@ fn read_history_metadata(
         if line.trim().is_empty() {
             continue;
         }
-        let record = crate::parse_rollout_line(line.as_str()).map_err(|error| {
+        let record = crate::parse_rollout_line_at(path, line.as_str()).map_err(|error| {
             io::Error::other(format!(
                 "failed to parse first rollout record at {}: {error}",
                 path.display()

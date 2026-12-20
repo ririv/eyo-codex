@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 //! MCP elicitation request tracking and policy handling.
 //!
 //! RMCP clients call into this module when a server asks Codex to elicit data
@@ -441,6 +442,68 @@ pub(crate) struct ElicitationAuthority {
 pub(crate) struct ElicitationRequestManager {
     router: ElicitationRequestRouter,
     pub(crate) authority: Arc<StdMutex<Option<ElicitationAuthority>>>,
+    pub(crate) route: ReloadElicitationRoute,
+}
+
+#[derive(Clone, Default)]
+pub(crate) struct ReloadElicitationRoute(Arc<StdMutex<RouteState>>);
+
+#[derive(Default)]
+enum RouteState {
+    #[default]
+    Original,
+    Detached,
+    Attached(ElicitationRequestRouter, Option<Sender<Event>>),
+}
+
+impl ReloadElicitationRoute {
+    pub(crate) fn detach(&self) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = RouteState::Detached;
+    }
+
+    pub(crate) fn attach(&self, router: ElicitationRequestRouter, tx_event: Option<Sender<Event>>) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            RouteState::Attached(router, tx_event);
+    }
+
+    fn resolve(
+        &self,
+        original: &ElicitationRequestRouter,
+        tx_event: &Option<Sender<Event>>,
+        authority: &StdMutex<Option<ElicitationAuthority>>,
+    ) -> Option<ResolvedElicitationRoute> {
+        let route = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let (router, tx_event) = match &*route {
+            RouteState::Original => (original.clone(), tx_event.clone()),
+            RouteState::Detached => return None,
+            RouteState::Attached(router, tx_event) => (router.clone(), tx_event.clone()),
+        };
+        // 在释放路由锁前读取对应权限，避免交接中的请求混用新旧实例。
+        let authority = authority
+            .lock()
+            .ok()
+            .and_then(|authority| authority.clone());
+        Some(ResolvedElicitationRoute {
+            router,
+            tx_event,
+            authority,
+        })
+    }
+}
+
+struct ResolvedElicitationRoute {
+    router: ElicitationRequestRouter,
+    tx_event: Option<Sender<Event>>,
+    authority: Option<ElicitationAuthority>,
 }
 
 impl ElicitationRequestManager {
@@ -452,12 +515,25 @@ impl ElicitationRequestManager {
     ) -> Self {
         Self {
             router,
+            route: ReloadElicitationRoute::default(),
             authority: Arc::new(StdMutex::new(Some(ElicitationAuthority {
                 config,
                 reviewer,
                 lifecycle,
             }))),
         }
+    }
+
+    pub(crate) fn for_connection(&self) -> Self {
+        Self {
+            route: ReloadElicitationRoute::default(),
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn with_router(mut self, router: ElicitationRequestRouter) -> Self {
+        self.router = router;
+        self
     }
 
     pub(crate) fn update(
@@ -492,18 +568,28 @@ impl ElicitationRequestManager {
             .is_some_and(Value::is_object);
         let router = self.router.clone();
         let authority = self.authority.clone();
+        let route = self.route.clone();
         Box::new(move |id, mut elicitation| {
             let router = router.clone();
             let tx_event = tx_event.clone();
             let server_name = server_name.clone();
             let server_key = server_key.clone();
             let authority = authority.clone();
+            let route = route.clone();
             async move {
                 let traceparent = elicitation.take_traceparent();
-                let authority = authority
-                    .lock()
-                    .ok()
-                    .and_then(|authority| authority.clone());
+                let Some(ResolvedElicitationRoute {
+                    router,
+                    tx_event,
+                    authority,
+                }) = route.resolve(&router, &tx_event, &authority)
+                else {
+                    return Ok(ElicitationResponse {
+                        action: ElicitationAction::Cancel,
+                        content: None,
+                        meta: None,
+                    });
+                };
                 if let Elicitation::UserVerification {
                     meta,
                     title,

@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::Mutex as StdMutex;
@@ -33,6 +34,8 @@ const RPC_OUTPUT_RETENTION: Duration = RECOVERY_RETENTION;
 pub(crate) struct SessionRegistry {
     sessions: Mutex<HashMap<String, Arc<SessionEntry>>>,
     telemetry: ExecServerTelemetry,
+    #[cfg(unix)]
+    spawn_provider: Option<Arc<dyn infinity_exec_hooks::server::ProcessSpawnProvider>>,
 }
 
 struct SessionEntry {
@@ -81,10 +84,26 @@ pub(crate) struct SessionHandle {
 }
 
 impl SessionRegistry {
+    #[cfg(test)]
     pub(crate) fn new(telemetry: ExecServerTelemetry) -> Arc<Self> {
+        Self::new_with_process_spawn_provider(
+            telemetry,
+            #[cfg(unix)]
+            None,
+        )
+    }
+
+    pub(crate) fn new_with_process_spawn_provider(
+        telemetry: ExecServerTelemetry,
+        #[cfg(unix)] spawn_provider: Option<
+            Arc<dyn infinity_exec_hooks::server::ProcessSpawnProvider>,
+        >,
+    ) -> Arc<Self> {
         Arc::new(Self {
             sessions: Mutex::new(HashMap::new()),
             telemetry,
+            #[cfg(unix)]
+            spawn_provider,
         })
     }
 
@@ -141,6 +160,8 @@ impl SessionRegistry {
                     self.telemetry.clone(),
                     runtime_paths,
                     RPC_OUTPUT_RETENTION,
+                    #[cfg(unix)]
+                    self.spawn_provider.clone(),
                 ),
                 connection_id,
                 direct_attachment,
@@ -192,6 +213,8 @@ impl Default for SessionRegistry {
         Self {
             sessions: Mutex::new(HashMap::new()),
             telemetry: ExecServerTelemetry::default(),
+            #[cfg(unix)]
+            spawn_provider: None,
         }
     }
 }

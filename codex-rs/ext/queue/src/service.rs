@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -94,6 +95,8 @@ pub enum QueueServiceError {
     CoreSubmissionError(#[from] CodexErr),
     #[error("only user input can be added to the user-message queue")]
     InvalidInput,
+    #[error("queued turn start is currently blocked by the host")]
+    HostBlocked,
     #[error(
         "queued user input exceeds the maximum length of {MAX_USER_INPUT_TEXT_CHARS} characters ({actual_chars} provided)"
     )]
@@ -107,7 +110,11 @@ pub struct QueuedItemService {
     event_sink: Arc<dyn ExtensionEventSink>,
     dispatch_locks: Arc<StdMutex<HashMap<ThreadId, Weak<Mutex<()>>>>>,
     resumed_threads: Arc<StdMutex<HashSet<ThreadId>>>,
+    dispatch_admission: Option<Arc<QueueDispatchAdmission>>,
 }
+
+/// Returns a permit retained through the queued turn's submission.
+pub type QueueDispatchAdmission = dyn Fn(ThreadId) -> Option<Box<dyn Send>> + Send + Sync;
 
 impl QueuedItemService {
     pub fn new(
@@ -121,7 +128,27 @@ impl QueuedItemService {
             event_sink,
             dispatch_locks: Arc::new(StdMutex::new(HashMap::new())),
             resumed_threads: Arc::new(StdMutex::new(HashSet::new())),
+            dispatch_admission: None,
         }
+    }
+
+    /// Applies the host's admission policy without changing the stored queue.
+    pub fn with_dispatch_admission(
+        mut self,
+        admission: Option<Arc<QueueDispatchAdmission>>,
+    ) -> Self {
+        self.dispatch_admission = admission;
+        self
+    }
+
+    fn admit_dispatch(
+        &self,
+        thread_id: ThreadId,
+    ) -> Result<Option<Box<dyn Send>>, QueueServiceError> {
+        self.dispatch_admission
+            .as_deref()
+            .map(|admit| admit(thread_id).ok_or(QueueServiceError::HostBlocked))
+            .transpose()
     }
 
     // Check SQLite's inexpensive data version every 10 seconds, then use the
@@ -473,6 +500,7 @@ impl QueuedItemService {
     ) -> Result<StartIfIdleSubmission, QueueServiceError> {
         let thread_id = thread.startup_metadata().thread_id;
         let _dispatch_guard = self.dispatch_guard(thread_id).await;
+        let _admission = self.admit_dispatch(thread_id)?;
         let item = self
             .list(thread_id)
             .await?
@@ -507,6 +535,7 @@ impl QueuedItemService {
     }
 
     async fn dispatch_if_idle(&self, thread_id: ThreadId) -> Result<(), QueueServiceError> {
+        let _admission = self.admit_dispatch(thread_id)?;
         let Some(manager) = self.thread_manager.upgrade() else {
             return Ok(());
         };
@@ -668,8 +697,11 @@ where
                 return;
             };
             let _guard = self.dispatch_guard(thread_id).await;
-            if let Err(error) = self.dispatch_if_idle(thread_id).await {
-                tracing::warn!(%thread_id, %error, "failed to dispatch queued user input");
+            match self.dispatch_if_idle(thread_id).await {
+                Ok(()) | Err(QueueServiceError::HostBlocked) => {}
+                Err(error) => {
+                    tracing::warn!(%thread_id, %error, "failed to dispatch queued user input")
+                }
             }
         })
     }

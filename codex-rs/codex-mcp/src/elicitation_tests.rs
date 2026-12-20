@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 use super::*;
 use crate::McpServerKey;
 use crate::McpServerPermissions;
@@ -15,6 +16,34 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::Ordering::Relaxed;
 
 type ReviewerResponse = std::result::Result<Option<ElicitationResponse>, &'static str>;
+
+#[tokio::test]
+async fn retained_sender_uses_only_the_new_runtime_after_handoff() {
+    let (manager, old_events, sender) = elicitation_fixture(
+        AskForApproval::OnRequest,
+        PermissionProfile::default(),
+        None,
+    );
+    manager.route.detach();
+    assert_eq!(
+        send_elicitation(&sender, None).await.action,
+        ElicitationAction::Cancel
+    );
+    assert!(old_events.is_empty());
+    manager.router.close().await;
+
+    let (next_tx, next_events) = async_channel::bounded(1);
+    manager
+        .route
+        .attach(ElicitationRequestRouter::default(), Some(next_tx));
+    let mut request = Box::pin(send_elicitation(&sender, None));
+    assert!(futures::poll!(&mut request).is_pending());
+    assert!(matches!(
+        next_events.try_recv().unwrap().msg,
+        EventMsg::ElicitationRequest(_)
+    ));
+    assert!(old_events.is_empty());
+}
 
 #[tokio::test]
 async fn abandonment_is_ordered_and_exactly_once_when_the_native_waiter_is_dropped() {

@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 use super::account_processor::EnterpriseLoginCompletion;
 use super::account_processor::EnterpriseLoginTarget;
 use super::thread_input::ensure_direct_input_allowed;
@@ -194,7 +195,7 @@ impl McpRequestProcessor {
             mcp_config.mcp_oauth_credentials_store_mode,
         )
         .map_err(|error| invalid_request(error.to_string()))?;
-        let auth = self.auth_manager.auth().await;
+        let auth = self.auth_manager.auth_cached();
         let effective_servers = codex_mcp::effective_mcp_servers(&mcp_config, auth.as_ref());
         let key = mcp_config
             .mcp_server_catalog
@@ -499,7 +500,6 @@ impl McpRequestProcessor {
             self.thread_manager
                 .runtime_auth_for_mcp_manager(&config, &mcp_manager)
                 .map_err(|error| internal_error(error.to_string()))?;
-            let auth = mcp_manager.auth_manager().auth().await;
             let runtime_auth = mcp_manager.runtime_auth_for_config(&config);
             let (mcp_config, runtime_context) = match thread.as_ref() {
                 Some(thread) if detail == McpSnapshotDetail::ToolsAndAuthOnly => {
@@ -516,6 +516,8 @@ impl McpRequestProcessor {
                     ),
                 ),
             };
+            let credential_manager = mcp_manager.auth_manager();
+            let auth = credential_manager.auth_cached();
             let page_statuses = match thread.as_ref() {
                 Some(thread) => thread.mcp_connection_statuses(&mcp_config).await,
                 None => HashMap::new(),
@@ -579,6 +581,7 @@ impl McpRequestProcessor {
                 collect_mcp_server_status_snapshot_with_detail(
                     &mcp_config,
                     auth.as_ref(),
+                    &credential_manager,
                     Some(&self.auth_manager),
                     runtime_auth,
                     runtime_context,
@@ -776,7 +779,9 @@ impl McpRequestProcessor {
             .runtime_auth_for_mcp_manager(&config, &mcp_manager)
             .map_err(|error| internal_error(error.to_string()))?;
         let runtime_auth = mcp_manager.runtime_auth_for_config(&config);
-        let auth = mcp_manager.auth_manager().auth().await;
+        let credential_manager = mcp_manager.auth_manager();
+        // 在提交后台请求前固定账号身份，不能让旧请求在账号切换后改用新账号。
+        let identity = credential_manager.auth_cached();
         let environment_manager = self.thread_manager.environment_manager();
         // This threadless resource-read path has no turn cwd or turn-selected
         // environment. Use config cwd only as the local stdio fallback; named
@@ -788,7 +793,8 @@ impl McpRequestProcessor {
         let task = async move {
             let result = read_mcp_resource_without_thread(
                 &mcp_config,
-                auth.as_ref(),
+                identity.as_ref(),
+                &credential_manager,
                 runtime_auth,
                 runtime_context,
                 codex_apps_tools_cache,

@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 mod managed;
 mod model_catalog;
 mod registry;
@@ -418,6 +419,12 @@ pub enum PromptCacheKey {
     Custom(String),
     /// Leave `prompt_cache_key` out of model requests.
     Omit,
+}
+
+/// 一次性携带卸载的会话标识及其 MCP 连接。
+pub struct ThreadMcpReload {
+    pub(crate) thread_id: ThreadId,
+    pub(crate) connections: codex_mcp::McpReloadConnections,
 }
 
 pub struct StartThreadOptions {
@@ -1667,6 +1674,23 @@ impl ThreadManager {
             options, /*forked_from_thread_id*/ None, /*startup*/ None,
         ))
         .await
+    }
+
+    /// 只允许把临时保留的连接交还给原线程，不用于新建或分叉线程。
+    pub async fn start_thread_after_mcp_reload(
+        &self,
+        mut options: StartThreadOptions,
+        reload: ThreadMcpReload,
+    ) -> CodexResult<NewThread> {
+        if !matches!(&options.initial_history,
+            InitialHistory::Resumed(history) if history.conversation_id == reload.thread_id)
+        {
+            return Err(CodexErr::InvalidRequest(
+                "MCP reload must resume the original thread".to_owned(),
+            ));
+        }
+        options.thread_extension_init.insert(reload);
+        self.start_thread(options).await
     }
 
     /// Starts a fresh internal session associated with an existing parent thread.

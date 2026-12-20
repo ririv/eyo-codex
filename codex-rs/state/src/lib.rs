@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 //! SQLite-backed state for rollout metadata.
 //!
 //! This crate is intentionally small and focused: it extracts rollout metadata
@@ -20,6 +21,7 @@ mod nfs_migration;
 mod paths;
 mod runtime;
 mod sqlite;
+pub mod storage_paths;
 mod telemetry;
 
 pub use log_db::LogWriteFailureReporter;

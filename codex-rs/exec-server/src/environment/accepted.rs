@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::RwLock;
@@ -53,15 +54,6 @@ impl EnvironmentManager {
         let environment = self.get_environment(environment_id).ok_or_else(|| {
             ExecServerError::Protocol(format!("environment `{environment_id}` is not configured"))
         })?;
-        environment
-            .remote_client
-            .as_ref()
-            .ok_or_else(|| {
-                ExecServerError::Protocol(
-                    "local environment does not have a replaceable exec-server client".to_string(),
-                )
-            })?
-            .replace_accepted_websocket(websocket)
-            .await
+        environment.replace_accepted_websocket(websocket).await
     }
 }

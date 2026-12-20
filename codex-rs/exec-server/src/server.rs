@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 mod build_identity;
 mod file_system_handler;
 mod handler;
@@ -27,6 +28,8 @@ use crate::ExecServerRuntimeOptions;
 use crate::ExecServerTelemetry;
 use codex_http_client::HttpClientFactory;
 use codex_websocket_auth::WebsocketAuthSettings;
+#[cfg(unix)]
+use std::sync::Arc;
 
 pub async fn run_main(
     listen_url: &str,
@@ -39,6 +42,25 @@ pub async fn run_main(
         ExecServerTelemetry::default(),
         http_client_factory,
         RequestDispatchMode::Inline,
+        WebsocketAuthSettings::default(),
+    )
+    .await
+}
+
+#[cfg(unix)]
+pub async fn run_main_with_process_spawn_provider(
+    listen_url: &str,
+    runtime_paths: ExecServerRuntimeOptions,
+    http_client_factory: HttpClientFactory,
+    spawn_provider: Arc<dyn infinity_exec_hooks::server::ProcessSpawnProvider>,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    run_main_with_telemetry_and_process_spawn_provider(
+        listen_url,
+        runtime_paths,
+        ExecServerTelemetry::default(),
+        http_client_factory,
+        RequestDispatchMode::Inline,
+        Some(spawn_provider),
         WebsocketAuthSettings::default(),
     )
     .await
@@ -57,6 +79,28 @@ pub async fn run_main_with_telemetry(
     request_dispatch_mode: RequestDispatchMode,
     websocket_auth: WebsocketAuthSettings,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    run_main_with_telemetry_and_process_spawn_provider(
+        listen_url,
+        runtime_paths,
+        telemetry,
+        http_client_factory,
+        request_dispatch_mode,
+        #[cfg(unix)]
+        None,
+        websocket_auth,
+    )
+    .await
+}
+
+async fn run_main_with_telemetry_and_process_spawn_provider(
+    listen_url: &str,
+    runtime_paths: ExecServerRuntimeOptions,
+    telemetry: ExecServerTelemetry,
+    http_client_factory: HttpClientFactory,
+    request_dispatch_mode: RequestDispatchMode,
+    #[cfg(unix)] spawn_provider: Option<Arc<dyn infinity_exec_hooks::server::ProcessSpawnProvider>>,
+    websocket_auth: WebsocketAuthSettings,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     std::sync::LazyLock::force(&build_identity::PROVIDER_ID);
     transport::run_transport(
         listen_url,
@@ -64,6 +108,8 @@ pub async fn run_main_with_telemetry(
         telemetry,
         http_client_factory,
         request_dispatch_mode,
+        #[cfg(unix)]
+        spawn_provider,
         websocket_auth,
     )
     .await

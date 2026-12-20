@@ -1,3 +1,4 @@
+# ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 [package]
 name = "codex-state"
 version.workspace = true
@@ -13,6 +14,7 @@ codex-protocol = { workspace = true }
 codex-utils-absolute-path = { workspace = true }
 codex-utils-model-facing-id = { workspace = true }
 file-id = { workspace = true }
+infinity-file-lock = { workspace = true }
 libsqlite3-sys = { workspace = true }
 log = { workspace = true }
 rand.workspace = true

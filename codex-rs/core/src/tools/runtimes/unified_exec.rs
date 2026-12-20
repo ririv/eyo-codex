@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 /*
 Runtime: unified exec
 
@@ -619,6 +620,14 @@ impl<'a> ToolRuntime<UnifiedExecRequest<'_>, UnifiedExecAttempt> for UnifiedExec
         };
         let options = unified_exec_options(attempt.network_denial_cancellation_token.clone());
         let request = if executor_managed {
+            let process_filesystem_isolation = prepared
+                .turn_environment
+                .environment()
+                .info()
+                .await
+                .map_err(|error| ToolError::Rejected(error.to_string()))?
+                .capabilities
+                .process_filesystem_isolation;
             attempt
                 .env_for_exec_server(
                     command,
@@ -628,6 +637,7 @@ impl<'a> ToolRuntime<UnifiedExecRequest<'_>, UnifiedExecAttempt> for UnifiedExec
                     network_proxy_launch,
                     additional_permissions.as_ref(),
                     options,
+                    process_filesystem_isolation,
                 )
                 .await
         } else {

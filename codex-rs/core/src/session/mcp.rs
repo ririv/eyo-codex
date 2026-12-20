@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 use super::mcp_refresh::McpRefreshInvalidationGuard;
 use super::mcp_refresh::McpRefreshPermit;
 use super::mcp_runtime::McpDesiredState;
@@ -288,8 +289,9 @@ impl Session {
             let Some(refresh_invalidation) = self.mcp_refresh.claim(self.thread_id) else {
                 return;
             };
-            let auth = self.services.auth_manager.auth().await;
-            // Keep current MCP authority even when reusing the step's executor inventory.
+            let auth = self.services.auth_manager.auth_cached();
+            // Capture after claiming the refresh so a new invalidation cannot be consumed
+            // with the environment snapshot taken before its permissions changed.
             let environments = self.services.turn_environments.snapshot().await;
             let desired = self.latest_mcp_desired_state(auth, environments).await;
             self.publish_mcp_runtime(
@@ -438,7 +440,7 @@ impl Session {
         let refresh_invalidation = self
             .mcp_refresh
             .claim_forced(self.thread_id, McpRefreshReason::HardRefreshCodexAppsTools);
-        let auth = self.services.auth_manager.auth().await;
+        let auth = self.services.auth_manager.auth_cached();
         let environments = self.services.turn_environments.snapshot().await;
         let desired = self.latest_mcp_desired_state(auth, environments).await;
         let mcp_projection = self
@@ -973,7 +975,7 @@ impl Session {
         let refresh_invalidation = self
             .mcp_refresh
             .claim_forced(self.thread_id, McpRefreshReason::SkillMcpDependenciesAdded);
-        let auth = self.services.auth_manager.auth().await;
+        let auth = self.services.auth_manager.auth_cached();
         let ready_selected_capability_roots = self
             .services
             .mcp_runtime

@@ -1,9 +1,12 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 use codex_protocol::protocol::EventMsg;
 use codex_rollout::RolloutItem;
 use pretty_assertions::assert_eq;
 use serde_json::json;
 
-use super::parse_legacy_rollout_line;
+fn parse_legacy_rollout_line(bytes: &[u8]) -> Result<Option<codex_rollout::RolloutLine>, String> {
+    super::parse_legacy_rollout_line(std::path::Path::new("fixture.jsonl"), bytes)
+}
 
 fn line(payload_type: &str, payload: serde_json::Value) -> Vec<u8> {
     serde_json::to_vec(&json!({

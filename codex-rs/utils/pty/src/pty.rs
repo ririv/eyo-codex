@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 use std::collections::HashMap;
 use std::ffi::OsStr;
 #[cfg(unix)]
@@ -455,7 +456,11 @@ fn open_unix_pty(size: TerminalSize) -> Result<(File, File)> {
     let winp = std::ptr::addr_of_mut!(size);
 
     let result = unsafe {
-        libc::openpty(
+        #[cfg(target_os = "android")]
+        let openpty = infinity_platform::android_openpty::openpty;
+        #[cfg(not(target_os = "android"))]
+        let openpty = libc::openpty;
+        openpty(
             &mut master,
             &mut slave,
             std::ptr::null_mut(),

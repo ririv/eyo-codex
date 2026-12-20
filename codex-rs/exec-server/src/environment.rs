@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 mod connect_options;
 mod discovery_recovery;
 mod discovery_v2;
@@ -113,6 +114,14 @@ pub struct EnvironmentManager {
     http_client_factory: HttpClientFactory,
 }
 
+/// Host-owned services that form a remote environment without an exec-server transport.
+pub struct ComposedRemoteEnvironment {
+    pub info: EnvironmentInfo,
+    pub exec_backend: Arc<dyn ExecBackend>,
+    pub filesystem: Arc<dyn ExecutorFileSystem>,
+    pub http_client: Arc<dyn HttpClient>,
+}
+
 /// Information supplied by the environment owner when an environment is ready.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct EnvironmentReadyInfo {
@@ -162,6 +171,41 @@ pub enum EnvironmentObservedStatus {
 }
 
 impl EnvironmentManager {
+    /// 构造不依赖独立辅助程序的嵌入式本机环境。
+    /// 需要这些辅助程序的沙箱操作仍明确失败。
+    pub fn embedded_local(http_client_factory: HttpClientFactory) -> Self {
+        Self::embedded_local_with_backend(http_client_factory, Arc::new(LocalProcess::default()))
+    }
+
+    /// 使用宿主提供的进程后端构造嵌入式本机环境。
+    pub fn embedded_local_with_backend(
+        http_client_factory: HttpClientFactory,
+        exec_backend: Arc<dyn ExecBackend>,
+    ) -> Self {
+        let environment = Arc::new(Environment {
+            connection: EnvironmentConnection::Local,
+            skills: ScopedSkillsConfig::default(),
+            ready_info: Arc::new(ArcSwapOption::empty()),
+            executor_config: Default::default(),
+            provisioning_status_tx: None,
+            startup_task: Arc::new(Mutex::new(None)),
+            exec_backend,
+            filesystem: Arc::new(LocalFileSystem::unsandboxed()),
+            http_client: Arc::new(RouteAwareHttpClient::new(http_client_factory.clone())),
+            local_runtime_paths: None,
+        });
+        Self {
+            default_environment: Some(LOCAL_ENVIRONMENT_ID.to_string()),
+            environments: RwLock::new(HashMap::from([(
+                LOCAL_ENVIRONMENT_ID.to_string(),
+                Arc::clone(&environment),
+            )])),
+            local_environment: Some(environment),
+            local_runtime_paths: None,
+            http_client_factory,
+        }
+    }
+
     /// Builds a test-only manager without configured sandbox helper paths.
     pub fn default_for_tests() -> Self {
         Self {
@@ -435,10 +479,13 @@ impl EnvironmentManager {
         }
     }
 
-    /// Whether the host configured a local runtime at startup. A local app can
-    /// retain this runtime even when it exposes only remote executors.
+    /// 宿主能否启动本机进程。即使只向会话提供远端执行器，宿主也可以保留其本机运行时。
     pub fn has_local_runtime(&self) -> bool {
-        self.local_environment.is_some() || self.local_runtime_paths.is_some()
+        self.local_environment
+            .as_ref()
+            .map_or(self.local_runtime_paths.is_some(), |environment| {
+                environment.supports_process_execution()
+            })
     }
 
     /// Returns a named environment instance.
@@ -569,6 +616,19 @@ impl EnvironmentManager {
             skills,
         );
         self.insert_environment(environment_id, Arc::new(environment))
+    }
+
+    /// Adds or replaces a host-owned remote environment assembled from typed services.
+    pub fn upsert_composed_remote_environment(
+        &self,
+        environment_id: String,
+        components: ComposedRemoteEnvironment,
+    ) -> Result<(), ExecServerError> {
+        validate_environment_id(&environment_id)?;
+        self.insert_environment(
+            environment_id,
+            Arc::new(Environment::composed_remote(components)),
+        )
     }
 
     /// Returns the stable environment for an ID, creating it as pending when absent.
@@ -737,8 +797,8 @@ fn optional_environment_value(name: &str) -> Option<String> {
 /// paths used by filesystem helpers.
 #[derive(Clone)]
 pub struct Environment {
+    connection: EnvironmentConnection,
     skills: ScopedSkillsConfig,
-    remote_client: Option<LazyRemoteExecServerClient>,
     ready_info: Arc<ArcSwapOption<EnvironmentReadyInfo>>,
     executor_config: Arc<executor_config::ExecutorConfigCache>,
     // No sender means an ordinary environment. A provisioned environment retains a sender whose
@@ -752,11 +812,18 @@ pub struct Environment {
     local_runtime_paths: Option<ExecServerRuntimeOptions>,
 }
 
+#[derive(Clone)]
+enum EnvironmentConnection {
+    Local,
+    ExecServer(LazyRemoteExecServerClient),
+    ComposedRemote { info: EnvironmentInfo },
+}
+
 impl Environment {
     /// Builds a test-only local environment without configured sandbox helper paths.
     pub fn default_for_tests() -> Self {
         Self {
-            remote_client: None,
+            connection: EnvironmentConnection::Local,
             skills: ScopedSkillsConfig::default(),
             ready_info: Arc::new(ArcSwapOption::empty()),
             executor_config: Default::default(),
@@ -838,7 +905,7 @@ impl Environment {
         http_client_factory: HttpClientFactory,
     ) -> Self {
         Self {
-            remote_client: None,
+            connection: EnvironmentConnection::Local,
             skills: ScopedSkillsConfig::default(),
             ready_info: Arc::new(ArcSwapOption::empty()),
             executor_config: Default::default(),
@@ -875,7 +942,7 @@ impl Environment {
             Arc::new(RemoteFileSystem::new(client.clone()));
 
         Self {
-            remote_client: Some(client.clone()),
+            connection: EnvironmentConnection::ExecServer(client.clone()),
             skills,
             ready_info: Arc::new(ArcSwapOption::empty()),
             executor_config: Default::default(),
@@ -894,7 +961,40 @@ impl Environment {
     }
 
     pub fn is_remote(&self) -> bool {
-        self.remote_client.is_some()
+        !matches!(self.connection, EnvironmentConnection::Local)
+    }
+
+    pub(super) async fn replace_accepted_websocket(
+        &self,
+        websocket: axum::extract::ws::WebSocket,
+    ) -> Result<(), ExecServerError> {
+        match &self.connection {
+            EnvironmentConnection::ExecServer(client) => {
+                client.replace_accepted_websocket(websocket).await
+            }
+            EnvironmentConnection::Local | EnvironmentConnection::ComposedRemote { .. } => {
+                Err(ExecServerError::Protocol(
+                    "environment does not have a replaceable exec-server client".to_string(),
+                ))
+            }
+        }
+    }
+
+    fn composed_remote(components: ComposedRemoteEnvironment) -> Self {
+        Self {
+            connection: EnvironmentConnection::ComposedRemote {
+                info: components.info,
+            },
+            skills: ScopedSkillsConfig::default(),
+            ready_info: Arc::new(ArcSwapOption::empty()),
+            executor_config: Default::default(),
+            provisioning_status_tx: None,
+            startup_task: Arc::new(Mutex::new(None)),
+            exec_backend: components.exec_backend,
+            filesystem: components.filesystem,
+            http_client: components.http_client,
+            local_runtime_paths: None,
+        }
     }
 
     fn apply_error_report(
@@ -975,7 +1075,7 @@ impl Environment {
         &self,
         observer: impl Fn(std::time::Duration, ConnectionAttemptOutcome) + Send + Sync + 'static,
     ) {
-        if let Some(client) = &self.remote_client {
+        if let EnvironmentConnection::ExecServer(client) = &self.connection {
             let _ = client.connection_observer.set(Arc::new(observer));
         }
     }
@@ -984,9 +1084,10 @@ impl Environment {
     pub fn subscribe_connection_state(
         &self,
     ) -> Option<watch::Receiver<EnvironmentConnectionState>> {
-        self.remote_client
-            .as_ref()
-            .map(LazyRemoteExecServerClient::subscribe_connection_state)
+        match &self.connection {
+            EnvironmentConnection::ExecServer(client) => Some(client.subscribe_connection_state()),
+            EnvironmentConnection::Local | EnvironmentConnection::ComposedRemote { .. } => None,
+        }
     }
 
     pub fn local_runtime_paths(&self) -> Option<&ExecServerRuntimeOptions> {
@@ -1001,9 +1102,10 @@ impl Environment {
         fields(remote = self.is_remote())
     )]
     pub async fn info(&self) -> Result<EnvironmentInfo, ExecServerError> {
-        match &self.remote_client {
-            Some(client) => client.environment_info().await,
-            None => Ok(EnvironmentInfo::local()),
+        match &self.connection {
+            EnvironmentConnection::Local => Ok(EnvironmentInfo::local()),
+            EnvironmentConnection::ExecServer(client) => client.environment_info().await,
+            EnvironmentConnection::ComposedRemote { info } => Ok(info.clone()),
         }
     }
 
@@ -1015,9 +1117,10 @@ impl Environment {
     /// Callers that authorize asynchronously must check the snapshot again before
     /// admitting work.
     pub fn cached_executor_registration_id(&self) -> Option<String> {
-        self.remote_client
-            .as_ref()
-            .and_then(LazyRemoteExecServerClient::cached_executor_registration_id)
+        match &self.connection {
+            EnvironmentConnection::ExecServer(client) => client.cached_executor_registration_id(),
+            EnvironmentConnection::Local | EnvironmentConnection::ComposedRemote { .. } => None,
+        }
     }
 
     /// Refresh the connection to the executor currently registered for this environment.
@@ -1053,24 +1156,26 @@ impl Environment {
         fields(remote = self.is_remote())
     )]
     pub async fn refresh_connection(&self) -> Result<(), ExecServerError> {
-        let client = self.remote_client.as_ref().ok_or_else(|| {
-            ExecServerError::Protocol(
-                "connection refresh requires a remote environment".to_string(),
-            )
-        })?;
-        client.refresh_connection().await
+        match &self.connection {
+            EnvironmentConnection::ExecServer(client) => client.refresh_connection().await,
+            EnvironmentConnection::Local | EnvironmentConnection::ComposedRemote { .. } => {
+                Err(ExecServerError::Protocol(
+                    "connection refresh requires an exec-server environment".to_string(),
+                ))
+            }
+        }
     }
 
-    /// Permanently retires this remote environment's connection and cancels attempts to connect.
+    /// Permanently retires this exec-server connection and cancels attempts to connect.
     ///
     /// Existing handles share the retirement. Concurrent callers wait for the same
     /// cleanup, and reconnecting requires a new environment instance.
     pub async fn retire_connection(&self) -> Result<(), ExecServerError> {
-        let client = self.remote_client.as_ref().ok_or_else(|| {
-            ExecServerError::Protocol(
-                "connection retirement requires a remote environment".to_owned(),
-            )
-        })?;
+        let EnvironmentConnection::ExecServer(client) = &self.connection else {
+            return Err(ExecServerError::Protocol(
+                "connection retirement requires an exec-server environment".to_owned(),
+            ));
+        };
         client.retire_connection().await
     }
 
@@ -1082,9 +1187,12 @@ impl Environment {
         fields(remote = self.is_remote())
     )]
     pub async fn force_info(&self) -> Result<EnvironmentInfo, ExecServerError> {
-        match &self.remote_client {
-            Some(client) => client.get().await?.force_environment_info().await,
-            None => Ok(EnvironmentInfo::local()),
+        match &self.connection {
+            EnvironmentConnection::Local => Ok(EnvironmentInfo::local()),
+            EnvironmentConnection::ExecServer(client) => {
+                client.get().await?.force_environment_info().await
+            }
+            EnvironmentConnection::ComposedRemote { info } => Ok(info.clone()),
         }
     }
 
@@ -1093,9 +1201,11 @@ impl Environment {
         &self,
         params: EnvironmentConfigReadParams,
     ) -> Result<EnvironmentConfigReadResponse, ExecServerError> {
-        match &self.remote_client {
-            Some(client) => client.get().await?.read_environment_config(params).await,
-            None => {
+        match &self.connection {
+            EnvironmentConnection::ExecServer(client) => {
+                client.get().await?.read_environment_config(params).await
+            }
+            EnvironmentConnection::Local | EnvironmentConnection::ComposedRemote { .. } => {
                 read_environment_config(self.filesystem.as_ref(), params, /*prefer_mxc*/ None)
                     .await
                     .map_err(|error| ExecServerError::Protocol(error.to_string()))
@@ -1111,15 +1221,17 @@ impl Environment {
         params: EnvironmentConfigReadParams,
         rpc_timeout: Duration,
     ) -> Result<EnvironmentConfigReadResponse, ExecServerError> {
-        match &self.remote_client {
-            Some(client) => {
+        match &self.connection {
+            EnvironmentConnection::ExecServer(client) => {
                 client
                     .get()
                     .await?
                     .read_environment_config_with_timeout(params, rpc_timeout)
                     .await
             }
-            None => self.read_environment_config(params).await,
+            EnvironmentConnection::Local | EnvironmentConnection::ComposedRemote { .. } => {
+                self.read_environment_config(params).await
+            }
         }
     }
 
@@ -1128,8 +1240,8 @@ impl Environment {
         &self,
         params: CapabilityRootsDiscoverParams,
     ) -> Result<CapabilityRootsDiscoverResponse, ExecServerError> {
-        match &self.remote_client {
-            Some(client) => {
+        match &self.connection {
+            EnvironmentConnection::ExecServer(client) => {
                 let connection_state = client.subscribe_connection_state();
                 let client = client.get().await?;
                 let discover = || async {
@@ -1162,16 +1274,18 @@ impl Environment {
                 self.discover_with_recovery(connection_state, discover)
                     .await
             }
-            None => crate::discover_capability_roots(self.filesystem.as_ref(), params)
-                .await
-                .map_err(|error| ExecServerError::Protocol(error.to_string())),
+            EnvironmentConnection::Local | EnvironmentConnection::ComposedRemote { .. } => {
+                crate::discover_capability_roots(self.filesystem.as_ref(), params)
+                    .await
+                    .map_err(|error| ExecServerError::Protocol(error.to_string()))
+            }
         }
     }
 
     /// Starts connecting a remote environment without waiting for it.
     /// Requires an active Tokio runtime when background startup is supported.
     pub fn start_connecting(&self) {
-        let Some(client) = &self.remote_client else {
+        let EnvironmentConnection::ExecServer(client) = &self.connection else {
             return;
         };
         let mut startup_task = self
@@ -1185,7 +1299,7 @@ impl Environment {
 
     /// Starts the initial connection after an environment is actually selected for use.
     pub(crate) fn start_connecting_for_use(environment: &Arc<Self>) {
-        let Some(client) = &environment.remote_client else {
+        let EnvironmentConnection::ExecServer(client) = &environment.connection else {
             return;
         };
         let mut startup_task = environment
@@ -1208,9 +1322,10 @@ impl Environment {
 
     /// Returns whether startup has completed, including a first connection made by refresh.
     pub fn startup_finished(&self) -> bool {
-        self.remote_client
-            .as_ref()
-            .is_none_or(LazyRemoteExecServerClient::startup_finished)
+        match &self.connection {
+            EnvironmentConnection::ExecServer(client) => client.startup_finished(),
+            EnvironmentConnection::Local | EnvironmentConnection::ComposedRemote { .. } => true,
+        }
     }
 
     /// Waits for initial startup, retrying a previous transient failure when possible.
@@ -1220,17 +1335,19 @@ impl Environment {
         fields(remote = self.is_remote())
     )]
     pub async fn wait_until_ready(&self) -> Result<(), ExecServerError> {
-        match &self.remote_client {
-            Some(client) => client.wait_until_ready().await,
-            None => Ok(()),
+        match &self.connection {
+            EnvironmentConnection::ExecServer(client) => client.wait_until_ready().await,
+            EnvironmentConnection::Local | EnvironmentConnection::ComposedRemote { .. } => Ok(()),
         }
     }
 
     /// Returns whether the environment can serve a request without waiting or reconnecting.
     pub(crate) fn readiness_result(&self) -> Option<Result<(), ExecServerError>> {
-        match &self.remote_client {
-            Some(client) => client.readiness_result(),
-            None => Some(Ok(())),
+        match &self.connection {
+            EnvironmentConnection::ExecServer(client) => client.readiness_result(),
+            EnvironmentConnection::Local | EnvironmentConnection::ComposedRemote { .. } => {
+                Some(Ok(()))
+            }
         }
     }
 
@@ -1241,14 +1358,20 @@ impl Environment {
     /// probe; other remote states are returned from cached connection state
     /// without waiting for startup or recovery.
     pub async fn status(&self) -> EnvironmentObservedStatus {
-        match &self.remote_client {
-            Some(client) => client.status().await,
-            None => EnvironmentObservedStatus::Ready,
+        match &self.connection {
+            EnvironmentConnection::ExecServer(client) => client.status().await,
+            EnvironmentConnection::Local | EnvironmentConnection::ComposedRemote { .. } => {
+                EnvironmentObservedStatus::Ready
+            }
         }
     }
 
     pub fn get_exec_backend(&self) -> Arc<dyn ExecBackend> {
         Arc::clone(&self.exec_backend)
+    }
+
+    pub fn supports_process_execution(&self) -> bool {
+        self.exec_backend.supports_process_execution()
     }
 
     pub fn get_http_client(&self) -> Arc<dyn HttpClient> {
@@ -1266,9 +1389,13 @@ impl Environment {
 
     /// Returns a filesystem view that fails instead of starting or waiting for a connection.
     pub fn get_filesystem_without_reconnect(&self) -> Arc<dyn ExecutorFileSystem> {
-        match &self.remote_client {
-            Some(client) => Arc::new(RemoteFileSystem::new(client.fail_fast())),
-            None => Arc::clone(&self.filesystem),
+        match &self.connection {
+            EnvironmentConnection::ExecServer(client) => {
+                Arc::new(RemoteFileSystem::new(client.fail_fast()))
+            }
+            EnvironmentConnection::Local | EnvironmentConnection::ComposedRemote { .. } => {
+                Arc::clone(&self.filesystem)
+            }
         }
     }
 }

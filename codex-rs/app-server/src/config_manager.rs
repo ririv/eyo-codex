@@ -1,10 +1,10 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 use codex_api::SEARCH_MCP_CONNECTOR_ID;
 use codex_app_server_protocol::JSONRPCErrorError;
 use codex_app_server_protocol::ModelProviderError;
 use codex_app_server_protocol::SandboxPolicy;
 use codex_arg0::Arg0DispatchPaths;
 use codex_cloud_config::configured_discovery_url;
-use codex_cloud_config::managed_config_bundle_loader;
 use codex_config::CloudConfigBundleLoader;
 use codex_config::ConfigLayerStack;
 use codex_config::ConfigRequirementsToml;
@@ -62,6 +62,12 @@ use tracing::warn;
 #[path = "application_network.rs"]
 pub(crate) mod application_network;
 
+#[derive(Clone, Copy)]
+pub(crate) enum ResumeProviderPolicy {
+    Persisted,
+    Requested,
+}
+
 /// Shared app-server entry point for loading effective Codex configuration.
 #[derive(Clone)]
 pub(crate) struct ConfigManager {
@@ -75,6 +81,7 @@ pub(crate) struct ConfigManager {
     strict_config: bool,
     device_url: Arc<OnceLock<Option<String>>>,
     cloud_config_bundle: Arc<RwLock<CloudConfigBundleLoader>>,
+    cloud_config_loader_factory: crate::host_hooks::CloudConfigBundleLoaderFactory,
     arg0_paths: Arg0DispatchPaths,
     mcp_launch_cwds: Arc<McpLaunchCwds>,
     thread_config_loader: Arc<dyn ThreadConfigLoader>,
@@ -149,6 +156,10 @@ impl ConfigManager {
             strict_config,
             device_url: Arc::default(),
             cloud_config_bundle: Arc::new(RwLock::new(cloud_config_bundle)),
+            cloud_config_loader_factory:
+                crate::host_hooks::AppServerHooks::cloud_config_bundle_loader_factory(
+                    &crate::host_hooks::DefaultHooks,
+                ),
             arg0_paths,
             mcp_launch_cwds: Arc::default(),
             thread_config_loader,
@@ -171,6 +182,7 @@ impl ConfigManager {
             self.arg0_paths.clone(),
             self.thread_config_loader.clone(),
         )
+        .with_cloud_config_loader_factory(self.cloud_config_loader_factory)
     }
 
     pub(crate) fn with_mcp_launch_cwds(mut self, cwds: McpLaunchCwds) -> Self {
@@ -180,6 +192,14 @@ impl ConfigManager {
 
     pub(crate) fn codex_home(&self) -> &Path {
         self.codex_home.as_path()
+    }
+
+    pub(crate) fn with_cloud_config_loader_factory(
+        mut self,
+        factory: crate::host_hooks::CloudConfigBundleLoaderFactory,
+    ) -> Self {
+        self.cloud_config_loader_factory = factory;
+        self
     }
 
     /// Explicit account, policy-owner, and enterprise-login changes revoke cached access.
@@ -290,14 +310,13 @@ impl ConfigManager {
             self.revoke_mcp_ema();
             return;
         }
-        let loader = managed_config_bundle_loader(
-            auth_manager,
+        let loader = (self.cloud_config_loader_factory)(
+            crate::host_hooks::CloudConfigAccount::Active(auth_manager),
+            config,
             self.device_discovery_url(config),
-            self.codex_home.clone(),
             config
                 .http_client_factory()
                 .with_network_policy(self.local_network_policy.policy()),
-            config.config_layer_stack.requirements_toml(),
             previous,
         )
         .await;
@@ -372,13 +391,16 @@ impl ConfigManager {
         let loader = if current.config_server().is_some() {
             current
         } else {
-            codex_cloud_config::saved_account_config_bundle_loader(
-                auth,
+            (self.cloud_config_loader_factory)(
+                crate::host_hooks::CloudConfigAccount::Saved(auth),
+                config,
                 self.device_discovery_url(config),
                 config
                     .http_client_factory()
                     .with_network_policy(self.local_network_policy.policy()),
+                /*previous*/ None,
             )
+            .await
         };
         self.non_project_config_builder()
             .cloud_config_bundle(loader)
@@ -769,6 +791,7 @@ impl ConfigManager {
         request_overrides: Option<HashMap<String, serde_json::Value>>,
         mut typesafe_overrides: ConfigOverrides,
         cwd: Option<PathBuf>,
+        policy: ResumeProviderPolicy,
     ) -> std::io::Result<Config> {
         let requested_provider = typesafe_overrides.model_provider.clone().or_else(|| {
             request_overrides
@@ -777,7 +800,9 @@ impl ConfigManager {
                 .and_then(serde_json::Value::as_str)
                 .map(str::to_owned)
         });
-        if let Some(saved) = saved_provider {
+        if let Some(saved) = saved_provider
+            && matches!(policy, ResumeProviderPolicy::Persisted)
+        {
             typesafe_overrides.model_provider = Some(saved.to_owned());
         }
         self.load_with_validation(
@@ -800,6 +825,7 @@ impl ConfigManager {
                 }
                 if let Some(saved) = saved_provider
                     && saved != requested_provider
+                    && matches!(policy, ResumeProviderPolicy::Persisted)
                 {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::InvalidInput,

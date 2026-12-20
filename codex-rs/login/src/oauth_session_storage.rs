@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 //! Persists configured OAuth grants and serializes exchanges across processes.
 //! Gateway storage paths and namespace are retained so existing credentials remain usable.
 
@@ -52,7 +53,7 @@ pub(super) async fn lock_credentials(codex_home: &Path) -> io::Result<File> {
     let file = open_lock_file(codex_home, "gateway_oauth.lock")?;
     tokio::time::timeout(Duration::from_secs(/*secs*/ 60), async {
         loop {
-            match file.try_lock() {
+            match infinity_file_lock::try_lock(&file) {
                 Ok(()) => return Ok(()),
                 Err(TryLockError::WouldBlock) => {
                     tokio::time::sleep(Duration::from_millis(/*millis*/ 50)).await

@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 #![recursion_limit = "256"]
 #![deny(clippy::print_stdout, clippy::print_stderr)]
 
@@ -128,6 +129,7 @@ mod filters;
 mod fs_watch;
 mod fuzzy_file_search;
 mod gateway_oauth_notifications;
+pub mod host_hooks;
 mod image_url;
 pub mod in_process;
 mod log_write_warning;
@@ -525,6 +527,40 @@ pub async fn run_main_with_transport_options(
     auth: WebsocketAuthSettings,
     runtime_options: AppServerRuntimeOptions,
 ) -> IoResult<AppServerExit> {
+    run_main_with_host_transport(
+        arg0_paths,
+        cli_config_overrides,
+        loader_overrides,
+        strict_config,
+        default_analytics_enabled,
+        transport,
+        session_source,
+        auth,
+        runtime_options,
+        Arc::new(host_hooks::DefaultHooks),
+        None,
+    )
+    .await
+}
+
+/// 使用可选的应用自有传输通道运行标准服务。
+#[allow(clippy::too_many_arguments)]
+pub async fn run_main_with_host_transport(
+    arg0_paths: Arg0DispatchPaths,
+    cli_config_overrides: CliConfigOverrides,
+    loader_overrides: LoaderOverrides,
+    strict_config: bool,
+    default_analytics_enabled: bool,
+    transport: AppServerTransport,
+    session_source: SessionSource,
+    auth: WebsocketAuthSettings,
+    runtime_options: AppServerRuntimeOptions,
+    hooks: Arc<dyn host_hooks::AppServerHooks>,
+    transport_channel: Option<(
+        mpsc::Sender<codex_app_server_transport::TransportEvent>,
+        mpsc::Receiver<codex_app_server_transport::TransportEvent>,
+    )>,
+) -> IoResult<AppServerExit> {
     let cloud_skill_provider = match runtime_options.cloud_skills_snapshot {
         Some(path) => {
             let provider = tokio::task::spawn_blocking(move || {
@@ -547,8 +583,9 @@ pub async fn run_main_with_transport_options(
         loader_overrides,
         test_user_config_file_from_env(),
     )?;
+    let host_transport_configured = transport_channel.is_some();
     let (transport_event_tx, mut transport_event_rx) =
-        mpsc::channel::<TransportEvent>(CHANNEL_CAPACITY);
+        transport_channel.unwrap_or_else(|| mpsc::channel::<TransportEvent>(CHANNEL_CAPACITY));
     let (outgoing_tx, mut outgoing_rx) = mpsc::channel::<OutgoingEnvelope>(CHANNEL_CAPACITY);
     let (outbound_control_tx, mut outbound_control_rx) =
         mpsc::channel::<OutboundControlEvent>(CHANNEL_CAPACITY);
@@ -563,10 +600,6 @@ pub async fn run_main_with_transport_options(
     })?;
     let codex_home = find_codex_home()?;
     let startup_cwd = std::env::current_dir().ok();
-    let local_runtime_paths = ExecServerRuntimeOptions::from_optional_paths(
-        arg0_paths.codex_self_exe.clone(),
-        arg0_paths.codex_linux_sandbox_exe.clone(),
-    )?;
     let ignore_user_config = loader_overrides.ignore_user_config;
     let config_manager = ConfigManager::new(
         codex_home.to_path_buf(),
@@ -577,6 +610,7 @@ pub async fn run_main_with_transport_options(
         arg0_paths.clone(),
         Arc::new(NoopThreadConfigLoader),
     )
+    .with_cloud_config_loader_factory(hooks.cloud_config_bundle_loader_factory())
     .with_mcp_launch_cwds(runtime_options.plugin_mcp_launch.into_cwds()?);
     let startup = config_manager
         .load_managed_startup_config(startup_cwd.clone(), /*previous*/ None)
@@ -625,13 +659,16 @@ pub async fn run_main_with_transport_options(
         .sync_default_client_residency_requirement()
         .await;
 
-    #[cfg(target_os = "macos")]
-    let local_runtime_paths = local_runtime_paths.with_allowed_symlinked_codex_home(
-        codex_config::allowed_symlinked_codex_home(&config.config_layer_stack, &config.codex_home),
-    );
+    let embedded_code_mode_provider = hooks.code_mode_session_provider();
     let code_mode_session_provider: Option<Arc<dyn CodeModeSessionProvider>> =
         match &runtime_options.code_mode_host_transport {
-            CodeModeHostTransport::Local => None,
+            CodeModeHostTransport::Local => embedded_code_mode_provider,
+            CodeModeHostTransport::Grpc(_) if embedded_code_mode_provider.is_some() => {
+                return Err(std::io::Error::new(
+                    ErrorKind::InvalidInput,
+                    "embedded and remote code-mode hosts are mutually exclusive",
+                ));
+            }
             CodeModeHostTransport::Grpc(url) => {
                 if !config.features.enabled(Feature::CodeModeHost) {
                     return Err(std::io::Error::new(
@@ -652,19 +689,34 @@ pub async fn run_main_with_transport_options(
     let environment_http_client_factory = config
         .http_client_factory()
         .with_network_policy(config.application_network_policy.clone());
-    let environment_manager = if ignore_user_config {
-        EnvironmentManager::from_env(Some(local_runtime_paths), environment_http_client_factory)
-            .await
+    let environment_manager = if let Some(manager) = hooks.environment_manager(&config) {
+        manager
     } else {
-        EnvironmentManager::from_codex_home(
-            codex_home.clone(),
-            Some(local_runtime_paths),
-            environment_http_client_factory,
-        )
-        .await
-    }
-    .map(Arc::new)
-    .map_err(std::io::Error::other)?;
+        let local_runtime_paths = ExecServerRuntimeOptions::from_optional_paths(
+            arg0_paths.codex_self_exe.clone(),
+            arg0_paths.codex_linux_sandbox_exe.clone(),
+        )?;
+        #[cfg(target_os = "macos")]
+        let local_runtime_paths = local_runtime_paths.with_allowed_symlinked_codex_home(
+            codex_config::allowed_symlinked_codex_home(
+                &config.config_layer_stack,
+                &config.codex_home,
+            ),
+        );
+        if ignore_user_config {
+            EnvironmentManager::from_env(Some(local_runtime_paths), environment_http_client_factory)
+                .await
+        } else {
+            EnvironmentManager::from_codex_home(
+                codex_home.clone(),
+                Some(local_runtime_paths),
+                environment_http_client_factory,
+            )
+            .await
+        }
+        .map(Arc::new)
+        .map_err(std::io::Error::other)?
+    };
 
     let otel = codex_core::otel_init::build_provider(
         &config,
@@ -920,7 +972,7 @@ pub async fn run_main_with_transport_options(
     if remote_control_explicitly_requested && state_db.is_none() {
         error!("remote control disabled because sqlite state db is unavailable");
     }
-    let no_local_transport = transport_accept_handles.is_empty();
+    let no_local_transport = transport_accept_handles.is_empty() && !host_transport_configured;
     if no_local_transport
         && remote_control_startup_mode != RemoteControlStartupMode::ResolvePersisted
         && !remote_control_enabled
@@ -1062,7 +1114,7 @@ pub async fn run_main_with_transport_options(
         let initialize_notification_sender = outgoing_message_sender.clone();
         let outbound_control_tx = outbound_control_tx;
         let (startup_warnings_tx, mut startup_warnings_rx) = mpsc::unbounded_channel();
-        let mut processor = MessageProcessor::new(MessageProcessorArgs {
+        let processor_args = MessageProcessorArgs {
             cloud_skill_provider,
             outgoing: outgoing_message_sender,
             analytics_events_client,
@@ -1091,9 +1143,11 @@ pub async fn run_main_with_transport_options(
                 PluginStartupTasks::Start
             )
             .then_some(plugin_startup_config),
-        });
+        };
+        let mut processor = MessageProcessor::new_with_hooks(processor_args, Arc::clone(&hooks));
         processor.remote_control_processor.daemon_settings_file = daemon_settings_file;
         let processor = Arc::new(processor);
+        hooks.ready(host_hooks::AppServerControl(Arc::downgrade(&processor)));
         let mut thread_created_rx = processor.thread_created_receiver();
         let mut running_turn_count_rx = processor.subscribe_running_assistant_turn_count();
         let mut active_admissions_rx = processor.turn_admission.subscribe_active();

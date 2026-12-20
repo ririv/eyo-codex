@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 use crate::WithTurnExtensionData;
 use crate::agent::AgentStatus;
 use crate::agent::api::AgentControl;
@@ -1616,6 +1617,25 @@ impl CodexThread {
         self.session.services.client_mcp_extensions.clone()
     }
 
+    /// 为一次同会话重载保留连接；调用方仍必须等待旧实例完成卸载。
+    pub fn prepare_mcp_reload(
+        &self,
+    ) -> CodexResult<oneshot::Receiver<Option<crate::ThreadMcpReload>>> {
+        let mut pending = self
+            .session
+            .mcp_reload_sender
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if pending.as_ref().is_some_and(|sender| !sender.is_closed()) {
+            return Err(CodexErr::InvalidRequest(
+                "MCP reload is already pending".to_owned(),
+            ));
+        }
+        let (sender, receiver) = oneshot::channel();
+        *pending = Some(sender);
+        Ok(receiver)
+    }
+
     /// Returns the files that supplied the thread's loaded model instructions.
     pub async fn instruction_sources(&self) -> Vec<PathUri> {
         self.session.instruction_sources().await
@@ -1943,7 +1963,6 @@ impl CodexThread {
             }
             None => None,
         };
-        let _ = self.session.services.auth_manager.auth().await;
         self.session.refresh_mcp_if_dirty().await;
         codex_mcp::McpResourceClient::new(Arc::clone(&self.session.services.mcp_runtime))
             .open_event_stream(name, &arguments, meta)

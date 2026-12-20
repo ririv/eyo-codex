@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 //! Reconstructs model context and preserves source runtime metadata across fork cutoffs.
 
 use std::io;
@@ -128,7 +129,9 @@ pub(super) async fn load_for_fork(
                     Some(end_byte_offset) => ReverseJsonlScanner::new_at(file, end_byte_offset)?,
                     None => ReverseJsonlScanner::new(file)?,
                 };
-                while let Some(outcome) = scanner.scan_next_rollout_line()? {
+                while let Some(outcome) =
+                    scanner.scan_next_rollout_line_at(&segment.rollout_path)?
+                {
                     let ScanOutcome::Parsed(line) = outcome else {
                         continue;
                     };
@@ -194,7 +197,7 @@ fn scan_model_context_from_lineage_blocking(
             Some(end_byte_offset) => ReverseJsonlScanner::new_at(file, end_byte_offset)?,
             None => ReverseJsonlScanner::new(file)?,
         };
-        while let Some(outcome) = scanner.scan_next_rollout_line()? {
+        while let Some(outcome) = scanner.scan_next_rollout_line_at(&segment.rollout_path)? {
             let ScanOutcome::Parsed(line) = outcome else {
                 continue;
             };

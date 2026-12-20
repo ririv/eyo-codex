@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 pub(crate) mod startup;
 
 use crate::McpRefreshReason;
@@ -1212,7 +1213,9 @@ impl Session {
         }
         let session_configuration = SessionConfiguration {
             turn_extension_init,
-            provider: provider_auth.model_provider(config.model_provider.clone()),
+            provider: infinity_model_provider::adapt_model_provider(
+                provider_auth.model_provider(config.model_provider.clone()),
+            ),
             step_settings: Arc::new(StepSettings {
                 request_country,
                 collaboration_mode,
@@ -2195,6 +2198,11 @@ impl Session {
         turn_context: &Arc<TurnContext>,
         rollout_items: &[RolloutItem],
     ) -> Option<PreviousTurnSettings> {
+        // 模型适配只作用于重建输入；持久化与分页分支继续使用原始条目和位置。
+        let mut model_history = std::borrow::Cow::Borrowed(rollout_items);
+        for contributor in self.services.extensions.thread_lifecycle_contributors() {
+            model_history = contributor.prepare_model_history(&turn_context.config, model_history);
+        }
         if let Some(history) = &self.realtime_history {
             let mut history = history.lock().await;
             history.observation_clock.restore(rollout_items);
@@ -2215,7 +2223,7 @@ impl Session {
             previous_window_id,
             window_id,
         } = self
-            .reconstruct_history_from_rollout(turn_context, rollout_items)
+            .reconstruct_history_from_rollout(turn_context, model_history.as_ref())
             .await;
         // An automatic turn can have a persisted routing override without establishing the
         // user-turn context baseline. Recover its own latest context by surviving turn ID.

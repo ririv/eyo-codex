@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 use super::*;
 use crate::McpServerExposure;
 use crate::McpServerKey;
@@ -157,6 +158,7 @@ impl McpConnectionSet {
                     startup_retries: 0,
                     identity: None,
                     client,
+                    reload_route: Default::default(),
                     startup_timeout: DEFAULT_STARTUP_TIMEOUT,
                     initialized_apps: None,
                     startup_trigger: None,
@@ -6088,6 +6090,7 @@ async fn manager_with_reusable_ready_server(
                 startup_retries: 0,
                 identity: Some(reusable_server_identity("docs", config, runtime_context)),
                 client: create_ready_async_managed_client(tools).await,
+                reload_route: Default::default(),
                 startup_timeout: config
                     .startup_timeout_sec
                     .unwrap_or(DEFAULT_STARTUP_TIMEOUT),
@@ -6139,7 +6142,7 @@ async fn reconcile_reusable_server_with_mcp_config(
         /*existing_ema*/ None,
         Some(PreviousMcpConnections {
             connections: previous,
-            same_owner: true,
+            origin: PreviousMcpOrigin::SameOwner,
         }),
         McpPublicationGate::already_published(),
         McpRuntimeInput {
@@ -6545,6 +6548,7 @@ async fn reconciliation_reuses_connection_without_relisting_regular_tools() -> a
             connection: Arc::new(McpServerConnection {
                 startup_retries: 0,
                 identity: Some(reusable_server_identity("docs", &config, &runtime_context)),
+                reload_route: Default::default(),
                 client: AsyncManagedClient {
                     ema_auth: None,
                     client: futures::future::ready(Ok(managed_client)).boxed().shared(),
@@ -7162,7 +7166,7 @@ async fn reconciliation_replaces_connection_when_protocol_mode_changes() {
         /*existing_ema*/ None,
         Some(PreviousMcpConnections {
             connections: &previous,
-            same_owner: true,
+            origin: PreviousMcpOrigin::SameOwner,
         }),
         McpPublicationGate::already_published(),
         McpRuntimeInput {
@@ -7227,7 +7231,7 @@ async fn reconciliation_reuses_legacy_stdio_server_when_modern_protocol_is_enabl
         /*existing_ema*/ None,
         Some(PreviousMcpConnections {
             connections: &previous,
-            same_owner: true,
+            origin: PreviousMcpOrigin::SameOwner,
         }),
         McpPublicationGate::already_published(),
         McpRuntimeInput {
@@ -7430,6 +7434,7 @@ async fn reconciliation_replaces_closed_connections() -> anyhow::Result<()> {
     view.connection = Arc::new(McpServerConnection {
         startup_retries: 0,
         identity: Some(reusable_server_identity("docs", &config, &runtime_context)),
+        reload_route: Default::default(),
         client: AsyncManagedClient {
             ema_auth: None,
             client: futures::future::ready(Ok(connected_client))

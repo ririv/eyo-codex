@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 //! Batched metadata reads for best-effort thread enrichment. Missing or invalid rows are skipped
 //! independently so one unreadable thread does not hide metadata for the rest of a page.
 
@@ -10,7 +11,6 @@ use sqlx::Sqlite;
 use super::StateRuntime;
 use super::threads::push_thread_select_columns;
 use crate::ThreadMetadata;
-use crate::model::ThreadRow;
 
 const THREAD_METADATA_BATCH_SIZE: usize = 999;
 
@@ -34,9 +34,7 @@ impl StateRuntime {
 
             let rows = builder.build().fetch_all(self.pool.as_ref()).await?;
             for row in rows {
-                if let Ok(metadata) =
-                    ThreadRow::try_from_row(&row).and_then(ThreadMetadata::try_from)
-                {
+                if let Ok(metadata) = self.read_thread_metadata(&row) {
                     threads.insert(metadata.id, metadata);
                 }
             }

@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 use super::environment::environment_has_full_disk_write;
 use super::input_queue::InputQueue;
 use super::mcp_refresh::McpRefresh;
@@ -113,6 +114,8 @@ pub(crate) struct Session {
     pub(super) multi_agent_version: OnceLock<MultiAgentVersion>,
     /// Owns invalidation and serializes refreshes without blocking captured calls.
     pub(super) mcp_refresh: McpRefresh,
+    pub(crate) mcp_reload_sender:
+        std::sync::Mutex<Option<tokio::sync::oneshot::Sender<Option<crate::ThreadMcpReload>>>>,
     /// Serializes cloud publication with capture of a step's plugin and skill snapshots.
     pub(super) cloud_catalog_preparation: super::cloud_plugins::CloudCatalogPreparation,
     /// Non-owning lookup for approval data retained by running MCP invocations.
@@ -1197,6 +1200,16 @@ impl Session {
         let prevent_root_enrollment = thread_extension_init
             .remove::<crate::agent::helper_daybreak::PreventRootEnrollment>()
             .is_some();
+        let mcp_reload = thread_extension_init
+            .remove::<crate::ThreadMcpReload>()
+            .map(|reload| {
+                Arc::try_unwrap(reload)
+                    .map(|reload| reload.connections)
+                    .map_err(|_| {
+                        CodexErr::InvalidRequest("MCP reload handoff must have one owner".into())
+                    })
+            })
+            .transpose()?;
         let mcp_thread_init = thread_extension_init.clone();
         let thread_extension_data = codex_extension_api::ExtensionData::new_with_init(
             thread_id.to_string(),
@@ -1238,8 +1251,9 @@ impl Session {
         // - initialize thread persistence with new or resumed session info
         // - perform default shell discovery
         // - load history metadata (skipped for subagents)
-        let persistence_auth = futures::FutureExt::shared(auth_manager.auth());
-        let mcp_auth = persistence_auth.clone();
+        // 持久化和 MCP 服务投影只需要身份快照；实际连接自行获取凭据。
+        let initial_auth = auth_manager.auth_cached();
+        let persistence_auth = initial_auth.as_ref();
         let thread_persistence_fut = async {
             if config.ephemeral {
                 Ok::<_, anyhow::Error>((None, LiveThreadInitGuard::new(/*live_thread*/ None), None))
@@ -1256,7 +1270,15 @@ impl Session {
                         let ids = new_thread_ids.as_ref().ok_or_else(|| {
                             anyhow::anyhow!("new thread missing its initial window")
                         })?;
-                        let auth = persistence_auth.await;
+                        let auth = if extensions
+                            .thread_lifecycle_contributors()
+                            .iter()
+                            .all(|contributor| contributor.records_creator_identity(&config))
+                        {
+                            persistence_auth
+                        } else {
+                            None
+                        };
                         let (history_base, last_inherited_turn_id, inherited_history_visibility) =
                             match &fork_persistence {
                                 ForkPersistence::Copied | ForkPersistence::CopiedDeferred => {
@@ -1275,8 +1297,8 @@ impl Session {
                             };
                         let params = CreateThreadParams {
                             attached_thread,
-                            creator_user_id: auth.as_ref().and_then(CodexAuth::get_chatgpt_user_id),
-                            creator_account_id: auth.as_ref().and_then(CodexAuth::get_account_id),
+                            creator_user_id: auth.and_then(CodexAuth::get_chatgpt_user_id),
+                            creator_account_id: auth.and_then(CodexAuth::get_account_id),
                             session_id,
                             thread_id,
                             extra_config: config.extra_config.clone(),
@@ -1394,7 +1416,9 @@ impl Session {
         ));
 
         let mut mcp_auth_changes = auth_manager.auth_change_receiver();
+        let mcp_auth = initial_auth.clone();
         let plugins_manager_for_prewarm = Arc::clone(&plugins_manager);
+        let auth_manager_for_prewarm = Arc::clone(&auth_manager);
         let config_for_mcp = Arc::clone(&config);
         let mcp_manager_for_mcp = Arc::clone(&mcp_manager);
         let mcp_thread_init_for_startup = &mcp_thread_init;
@@ -1403,15 +1427,14 @@ impl Session {
         let mcp_session_source = session_configuration.session_source.clone();
         let mcp_disabled_plugin_ids = session_configuration.disabled_plugin_ids.clone();
         let auth_and_mcp_fut = async move {
-            let auth = mcp_auth.await;
             if isolation != codex_extension_api::SessionIsolation::Explicit
                 && config_for_mcp.features.plugin_recommendations_enabled()
             {
                 let plugins_config = config_for_mcp.plugins_config_input();
-                let auth_for_prewarm = auth.clone();
                 // Fetch the catalog while MCP and plugin/skill initialization continue.
                 // Context construction still handles filtering and prompt insertion.
                 tokio::spawn(async move {
+                    let auth_for_prewarm = auth_manager_for_prewarm.auth().await;
                     plugins_manager_for_prewarm
                         .recommended_plugins_mode_for_config(
                             &plugins_config,
@@ -1437,7 +1460,7 @@ impl Session {
                     /*executor_capability_discovery_v2*/ None,
                 )
                 .await;
-            (auth, mcp_projection)
+            (mcp_auth, mcp_projection)
         }
         .instrument(info_span!(
             "session_init.auth_mcp",
@@ -2250,6 +2273,7 @@ impl Session {
                 windows_sandbox_proxy_settings_mode,
                 multi_agent_version,
                 mcp_refresh: McpRefresh::new(),
+                mcp_reload_sender: Default::default(),
                 cloud_catalog_preparation: Default::default(),
                 mcp_tool_approval_metadata: Default::default(),
                 mcp_elicitation_reviewer_handle: OnceLock::new(),
@@ -2332,7 +2356,7 @@ impl Session {
             if startup_auth_changed {
                 mcp_auth_changes.mark_unchanged();
             }
-            let latest_auth = sess.services.auth_manager.auth().await;
+            let latest_auth = sess.services.auth_manager.auth_cached();
             let resolved_environment_selections = resolved_environments.all_selections();
             let mcp_projection = if startup_auth_changed
                 || mcp_auth_changes.has_changed().unwrap_or(false)
@@ -2370,6 +2394,7 @@ impl Session {
                 latest_auth,
                 mcp_projection,
                 &resolved_environments,
+                mcp_reload,
             ))
             .await?;
             sess.start_mcp_prewarm_worker(mcp_prewarm_rx, mcp_auth_changes);

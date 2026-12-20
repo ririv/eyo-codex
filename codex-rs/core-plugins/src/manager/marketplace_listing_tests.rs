@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 #![cfg(test)]
 
 //! Marketplace discovery, filtering, and precedence when listing plugins.
@@ -6,6 +7,75 @@ use super::*;
 use crate::installed_marketplaces::marketplace_install_root;
 use crate::test_support::test_plugins_manager;
 use pretty_assertions::assert_eq;
+
+#[tracing_test::traced_test]
+#[tokio::test]
+async fn local_marketplace_page_resolves_only_the_requested_manifests() {
+    let tmp = TempDir::new().unwrap();
+    let repo = tmp.path().join("page-test-market");
+    let catalog = repo.join(".agents/plugins/marketplace.json");
+    let entries = (1..=1_000)
+        .map(|index| {
+            let name = format!("plugin-{index}");
+            serde_json::json!({"name": name, "source": format!("./{name}")})
+        })
+        .collect::<Vec<_>>();
+    write_file(
+        &catalog,
+        &serde_json::json!({"name": "page-test-market", "plugins": entries}).to_string(),
+    );
+    write_plugin(&repo, "plugin-1", "plugin-1");
+    write_file(&repo.join("plugin-31/.codex-plugin/plugin.json"), "{");
+    write_file(&repo.join("plugin-61/.codex-plugin/plugin.json"), "{");
+    write_file(
+        &tmp.path().join(CONFIG_TOML_FILE),
+        &format!("[marketplaces.page-test-market]\nsource_type = \"local\"\nsource = {repo:?}\n"),
+    );
+    let config = load_config(tmp.path(), &repo).await;
+    let manager = test_plugins_manager(tmp.path().to_path_buf());
+    let sources = manager.local_marketplace_sources(&config);
+    let source = sources
+        .sources
+        .iter()
+        .find(|source| source.name == "page-test-market")
+        .unwrap();
+    assert!(!logs_contain("failed to parse plugin manifest"));
+
+    let read = |after| {
+        manager
+            .local_marketplace_page(
+                &config,
+                LocalMarketplacePageRequest {
+                    path: source.path.as_path(),
+                    limit: std::num::NonZeroUsize::new(30).unwrap(),
+                    filter: LocalMarketplaceFilter::All,
+                    after,
+                },
+            )
+            .unwrap()
+    };
+    let first = read(None);
+    assert_eq!(first.plugins.len(), 30);
+    assert_eq!(first.plugins[0].name, "plugin-1");
+    assert_eq!(
+        first.next_after.as_deref(),
+        Some("plugin-30@page-test-market")
+    );
+    assert!(!logs_contain("failed to parse plugin manifest"));
+
+    let next = read(first.next_after.as_deref());
+    assert_eq!(next.plugins.len(), 30);
+    assert_eq!(next.plugins[0].name, "plugin-31");
+    logs_assert(|lines| {
+        let reads = lines
+            .iter()
+            .filter(|line| line.contains("failed to parse plugin manifest"))
+            .collect::<Vec<_>>();
+        (reads.len() == 1 && reads[0].contains("plugin-31/"))
+            .then_some(())
+            .ok_or_else(|| format!("expected only plugin-31 to be read as invalid, got {reads:?}"))
+    });
+}
 
 #[test]
 fn marketplace_policy_filters_discovered_marketplaces_by_configured_name() {

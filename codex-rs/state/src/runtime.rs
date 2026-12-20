@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 use crate::LogEntry;
 use crate::LogQuery;
 use crate::LogRow;
@@ -101,6 +102,7 @@ const LOG_PARTITION_ROW_LIMIT: i64 = 1_000;
 #[derive(Clone)]
 pub struct StateRuntime {
     sqlite: SqliteConfig,
+    storage_paths: Option<Arc<dyn crate::storage_paths::StoragePathPolicy>>,
     default_provider: String,
     pool: Arc<sqlx::SqlitePool>,
     logs_pool: Option<Arc<sqlx::SqlitePool>>,
@@ -112,6 +114,19 @@ pub struct StateRuntime {
     thread_updated_at_millis: Arc<AtomicI64>,
     thread_recency_at_millis: Arc<AtomicI64>,
     reclamation: Arc<reclamation::SqliteReclamationWorker>,
+}
+
+fn read_thread_metadata_with_paths(
+    row: &sqlx::sqlite::SqliteRow,
+    policy: Option<&dyn crate::storage_paths::StoragePathPolicy>,
+) -> anyhow::Result<ThreadMetadata> {
+    use crate::storage_paths::StoredPathKind::{Rollout, WorkingDirectory};
+    let mut metadata = ThreadMetadata::try_from(ThreadRow::try_from_row(row)?)?;
+    if let Some(policy) = policy {
+        metadata.rollout_path = policy.decode(Rollout, &metadata.rollout_path);
+        metadata.cwd = policy.decode(WorkingDirectory, &metadata.cwd);
+    }
+    Ok(metadata)
 }
 
 impl StateRuntime {
@@ -277,10 +292,16 @@ impl StateRuntime {
             };
         let thread_updated_at_millis = thread_updated_at_millis.unwrap_or(0);
         let thread_recency_at_millis = thread_recency_at_millis.unwrap_or(0);
+        let storage_paths = crate::storage_paths::storage_path_policy(sqlite.home());
         let runtime = Arc::new(Self {
+            storage_paths: storage_paths.clone(),
             reclamation: reclamation::SqliteReclamationWorker::spawn(sqlite.clone()),
             thread_goals: GoalStore::new(Arc::clone(&goals_pool)),
-            memories: MemoryStore::new(Arc::clone(&memories_pool), Arc::clone(&pool)),
+            memories: MemoryStore::new(
+                Arc::clone(&memories_pool),
+                Arc::clone(&pool),
+                storage_paths,
+            ),
             memories_v2: Arc::new(tokio::sync::OnceCell::new()),
             thread_queue: SqliteQueueStore::new(queue_pool),
             pool,
@@ -303,6 +324,31 @@ impl StateRuntime {
         }
         runtime.start_periodic_logs_maintenance(std::time::Duration::from_secs(30 * 60));
         Ok(runtime)
+    }
+
+    fn encode_path(&self, kind: crate::storage_paths::StoredPathKind, path: &Path) -> String {
+        match self.storage_paths.as_deref() {
+            Some(policy) => policy.encode(kind, path).display().to_string(),
+            None => path.display().to_string(),
+        }
+    }
+
+    pub fn decode_path(
+        &self,
+        kind: crate::storage_paths::StoredPathKind,
+        path: PathBuf,
+    ) -> PathBuf {
+        match self.storage_paths.as_deref() {
+            Some(policy) => policy.decode(kind, &path),
+            None => path,
+        }
+    }
+
+    fn read_thread_metadata(
+        &self,
+        row: &sqlx::sqlite::SqliteRow,
+    ) -> anyhow::Result<crate::ThreadMetadata> {
+        read_thread_metadata_with_paths(row, self.storage_paths.as_deref())
     }
 
     /// Return the SQLite configuration for this runtime.

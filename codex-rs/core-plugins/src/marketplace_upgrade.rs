@@ -1,12 +1,17 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 mod activation;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 mod git;
 
 use self::activation::activate_marketplace_root;
 use self::activation::installed_marketplace_metadata_matches;
 use self::activation::read_installed_marketplace_snapshot;
 use self::activation::write_installed_marketplace_metadata;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use self::git::checkout_git_source;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use self::git::git_remote_revision;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use self::git::stage_git_clone;
 use crate::PluginGitMode;
 use crate::installed_marketplaces::marketplace_install_root;
@@ -260,6 +265,13 @@ fn upgrade_configured_git_marketplace(
         }
         None => (marketplace.source.as_str(), marketplace.ref_name.as_deref()),
     };
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let remote_revision = infinity_plugin_git::remote_revision(
+        resolved_source,
+        ref_name,
+        MARKETPLACE_UPGRADE_GIT_TIMEOUT,
+    )?;
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let remote_revision = git_remote_revision(
         codex_home,
         resolved_source,
@@ -312,7 +324,22 @@ fn upgrade_configured_git_marketplace(
         return Err(name_mismatch(&cached.found_name));
     }
 
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let (staged_dir, activated_revision) = {
+        let stage = crate::marketplace_staging::MarketplaceStagingDir::new(install_root)
+            .map_err(|err| format!("failed to create marketplace upgrade directory: {err}"))?;
+        infinity_plugin_git::stage_upgrade(
+            resolved_source,
+            ref_name,
+            &marketplace.sparse_paths,
+            stage,
+            |dir| dir.path(),
+            MARKETPLACE_UPGRADE_GIT_TIMEOUT,
+        )?
+    };
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let reference = previous_snapshot.git_reference(&destination, marketplace, resolved_source);
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let staged_dir = stage_git_clone(
         codex_home,
         install_root,
@@ -321,6 +348,7 @@ fn upgrade_configured_git_marketplace(
         reference,
         mode,
     )?;
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let activated_revision =
         checkout_git_source(staged_dir.path(), ref_name, &marketplace.sparse_paths, mode)?;
     let marketplace_name = validate_marketplace_root(staged_dir.path())

@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 mod app_mcp_routing;
 mod artifact_operation;
 mod catalog;
@@ -88,6 +89,10 @@ pub use manager::ConfiguredMarketplaceListOutcome;
 pub use manager::ConfiguredMarketplacePlugin;
 pub use manager::EffectivePluginsChange;
 pub use manager::InstalledPluginSyncSource;
+pub use manager::{
+    LocalMarketplaceFilter, LocalMarketplacePage, LocalMarketplacePageError,
+    LocalMarketplacePageRequest, LocalMarketplaceSource, LocalMarketplaceSources,
+};
 pub use manager::PluginDetail;
 pub use manager::PluginDetailsUnavailableReason;
 pub use manager::PluginHookSummary;

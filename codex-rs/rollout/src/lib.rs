@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 //! Rollout persistence and discovery for Codex session files.
 
 use std::sync::LazyLock;
@@ -85,6 +86,45 @@ pub fn decode_rollout_line(value: Value) -> serde_json::Result<RolloutLine> {
 /// Parses a persisted JSONL rollout record through the canonical JSON decoder.
 pub fn parse_rollout_line(line: &str) -> serde_json::Result<RolloutLine> {
     serde_json::from_str::<Value>(line).and_then(decode_rollout_line)
+}
+
+mod stored_paths;
+pub use stored_paths::decode_paths_at;
+
+/// Resolve file-local references using the host policy for this rollout.
+pub fn decode_rollout_line_at(
+    path: &std::path::Path,
+    mut value: Value,
+) -> serde_json::Result<RolloutLine> {
+    decode_paths_at(path, &mut value);
+    decode_rollout_line(value)
+}
+
+pub fn parse_rollout_line_at(
+    path: &std::path::Path,
+    line: &str,
+) -> serde_json::Result<RolloutLine> {
+    decode_rollout_line_at(path, serde_json::from_str(line)?)
+}
+
+pub fn parse_rollout_line_bytes_at(
+    path: &std::path::Path,
+    bytes: &[u8],
+) -> serde_json::Result<RolloutLine> {
+    decode_rollout_line_at(path, serde_json::from_slice(bytes)?)
+}
+
+pub fn serialize_rollout_line_at(
+    path: &std::path::Path,
+    line: &RolloutLine,
+) -> serde_json::Result<Vec<u8>> {
+    if let Some(policy) = codex_state::storage_paths::storage_path_policy(path) {
+        let mut value = serde_json::to_value(line)?;
+        stored_paths::encode_paths(&mut value, policy.as_ref());
+        serde_json::to_vec(&value)
+    } else {
+        serde_json::to_vec(line)
+    }
 }
 
 /// Parses persisted JSONL rollout record bytes through the canonical JSON decoder.

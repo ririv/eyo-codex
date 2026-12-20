@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 //! Store session names in an append-only index and serialize index rewrites.
 //! Writers must share the filesystem lock namespace and use this locking protocol.
 
@@ -132,7 +133,7 @@ async fn with_session_index_lock(
             .open(lock_path)?;
         let deadline = Instant::now() + Duration::from_secs(/*secs*/ 30);
         loop {
-            match file_lock.try_lock() {
+            match infinity_file_lock::try_lock(&file_lock) {
                 Ok(()) => break,
                 Err(std::fs::TryLockError::WouldBlock) if Instant::now() < deadline => {
                     std::thread::sleep(Duration::from_millis(/*millis*/ 50));

@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 //! Authentication shared by requests on an MCP connection.
 
 use std::fmt;
@@ -9,6 +10,7 @@ use codex_api::SharedAuthProvider;
 use codex_exec_server::RouteAwareHttpClient;
 use codex_features::RuntimeAuthMode;
 use codex_http_client::HttpClientFactory;
+use codex_login::AuthManager;
 use codex_login::CodexAuth;
 use codex_model_provider::ClientAuth;
 use codex_rmcp_client::AuthProviderResolver;
@@ -18,6 +20,20 @@ use http::HeaderMap;
 use tokio::sync::OnceCell;
 
 use crate::McpRuntimeContext;
+
+/// Keeps the discovery identity separate from credentials resolved for an HTTP request.
+pub(crate) fn chatgpt_credentials(
+    identity: Option<&CodexAuth>,
+    manager: Option<&Arc<AuthManager>>,
+) -> Option<SharedAuthProvider> {
+    let identity = identity.filter(|identity| identity.uses_codex_backend())?;
+    Some(match manager {
+        Some(manager) => {
+            codex_model_provider::auth_provider_from_auth_manager(Arc::clone(manager), identity)
+        }
+        None => codex_model_provider::auth_provider_from_auth(identity),
+    })
+}
 
 /// Supplies credentials for host-local MCP HTTP requests.
 pub trait McpRequestAuth: Send + Sync {

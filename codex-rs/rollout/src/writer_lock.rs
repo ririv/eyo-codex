@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 //! Shared cross-process ownership for local thread writers and rollout publication.
 //! Opening a thread lock file uses a bounded wait for home coordination. Cleanup
 //! removes the file only if it can acquire exclusive coordination immediately.
@@ -47,7 +48,7 @@ impl WriterLockCoordinator {
         let file = self.open_coordination()?;
         // Never queue a directory sweep behind another writer. Removal remains exclusive.
         let have_exclusive = !self.cleanup_attempted.swap(true, Ordering::Relaxed)
-            && match file.try_lock() {
+            && match infinity_file_lock::try_lock(&file) {
                 Ok(()) => true,
                 Err(fs::TryLockError::WouldBlock) => false,
                 Err(fs::TryLockError::Error(err)) => return Err(err),
@@ -57,7 +58,7 @@ impl WriterLockCoordinator {
                 warn!("failed to clean up stale thread writer locks: {err}");
             }
         } else {
-            Self::wait_for_coordination(|| file.try_lock_shared())?;
+            Self::wait_for_coordination(|| infinity_file_lock::try_lock_shared(&file))?;
         }
         self.acquire_thread_lock(thread_id, file)
     }
@@ -92,7 +93,7 @@ impl WriterLockCoordinator {
                 ))
             })?;
 
-        match file.try_lock() {
+        match infinity_file_lock::try_lock(&file) {
             Ok(()) => {}
             Err(std::fs::TryLockError::WouldBlock) => {
                 return Err(io::Error::new(
@@ -125,7 +126,7 @@ impl WriterLockCoordinator {
         let coordination_lock = self.lock_coordination()?;
         let path = self.directory.join(format!("{thread_id}.lock"));
         match OpenOptions::new().read(true).write(true).open(path) {
-            Ok(file) => match file.try_lock() {
+            Ok(file) => match infinity_file_lock::try_lock(&file) {
                 Ok(()) => Ok(Some(coordination_lock)),
                 Err(std::fs::TryLockError::WouldBlock) => Ok(None),
                 Err(std::fs::TryLockError::Error(err)) => Err(err),
@@ -147,7 +148,7 @@ impl WriterLockCoordinator {
 
     fn lock_coordination(&self) -> io::Result<File> {
         let file = self.open_coordination()?;
-        Self::wait_for_coordination(|| file.try_lock())?;
+        Self::wait_for_coordination(|| infinity_file_lock::try_lock(&file))?;
         Ok(file)
     }
 
@@ -197,7 +198,7 @@ impl WriterLockCoordinator {
                     continue;
                 }
             };
-            match file.try_lock() {
+            match infinity_file_lock::try_lock(&file) {
                 Ok(()) => {
                     drop(file);
                     if let Err(err) = fs::remove_file(&path)
@@ -232,7 +233,7 @@ impl Drop for WriterLockGuard {
             }
         };
 
-        match coordination_lock.try_lock() {
+        match infinity_file_lock::try_lock(&coordination_lock) {
             Ok(()) => {}
             // Leave the file for the next writer. Dropping the guard still closes it.
             Err(fs::TryLockError::WouldBlock) => return,

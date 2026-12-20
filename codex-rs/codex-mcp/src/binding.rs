@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 //! Immutable MCP catalog and execution handles.
 
 use std::collections::HashMap;
@@ -225,6 +226,7 @@ pub struct PreparedMcpCall {
 }
 
 /// The rules for an MCP server or prepared call and the folders used to interpret them.
+#[derive(PartialEq, Eq)]
 pub enum McpPermissionSource<'a> {
     Environment {
         environment_id: &'a str,

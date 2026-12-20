@@ -8332,6 +8332,13 @@
             "responses"
           ],
           "type": "string"
+        },
+        {
+          "description": "Anthropic Messages API，对应 `/v1/messages`。",
+          "enum": [
+            "anthropic_messages"
+          ],
+          "type": "string"
         }
       ]
     },

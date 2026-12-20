@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 //! Replays normalized legacy rollout records into canonical paginated JSONL.
 //!
 //! `line_parser` makes old JSON shapes parseable, `legacy_event` converts obsolete completion
@@ -46,6 +47,7 @@ enum ReasoningTextKind {
 
 pub(super) struct LegacyRolloutCanonicalizer {
     thread_id: ThreadId,
+    rollout_path: std::path::PathBuf,
     next_ordinal: u64,
     next_item_index: u64,
     output_byte_offset: u64,
@@ -57,9 +59,10 @@ pub(super) struct LegacyRolloutCanonicalizer {
 }
 
 impl LegacyRolloutCanonicalizer {
-    pub(super) fn new(thread_id: ThreadId) -> Self {
+    pub(super) fn new(thread_id: ThreadId, rollout_path: &std::path::Path) -> Self {
         Self {
             thread_id,
+            rollout_path: rollout_path.to_path_buf(),
             next_ordinal: 0,
             next_item_index: 1,
             output_byte_offset: 0,
@@ -496,11 +499,14 @@ impl LegacyRolloutCanonicalizer {
             Some(Cow::Owned(item)) => item,
             None => return Ok(()),
         };
-        let mut bytes = serde_json::to_vec(&RolloutLine {
-            timestamp: timestamp.to_string(),
-            ordinal: Some(self.next_ordinal),
-            item,
-        })
+        let mut bytes = codex_rollout::serialize_rollout_line_at(
+            &self.rollout_path,
+            &RolloutLine {
+                timestamp: timestamp.to_string(),
+                ordinal: Some(self.next_ordinal),
+                item,
+            },
+        )
         .map_err(migration_error)?;
         bytes.push(b'\n');
         writer.write_all(&bytes).await.map_err(migration_error)?;

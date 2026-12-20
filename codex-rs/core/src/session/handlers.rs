@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 use super::Submission;
 use super::sampling_interrupt::SamplingInterrupt;
 use super::submission::SubmissionOp;
@@ -585,7 +586,18 @@ pub(super) async fn shutdown_session_runtime(sess: &Arc<Session>) {
         sess.mcp_refresh.close();
     }
     sess.wait_for_apps_tool_refresh().await;
-    sess.services.mcp_runtime.shutdown().await;
+    let reload_sender = sess
+        .mcp_reload_sender
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+        .filter(|sender| !sender.is_closed());
+    let mcp_reload = if reload_sender.is_some() {
+        sess.services.mcp_runtime.shutdown_for_reload().await
+    } else {
+        sess.services.mcp_runtime.shutdown().await;
+        None
+    };
 
     sess.drain_code_mode_messages().await;
     // Interrupted turns can still be recording approval results or saving approved settings.
@@ -595,6 +607,12 @@ pub(super) async fn shutdown_session_runtime(sess: &Arc<Session>) {
 
     crate::hook_runtime::run_session_end_hooks(sess).await;
     emit_thread_stop_lifecycle(sess).await;
+    if let Some(sender) = reload_sender {
+        let _ = sender.send(mcp_reload.map(|connections| crate::ThreadMcpReload {
+            thread_id: sess.thread_id,
+            connections,
+        }));
+    }
 }
 
 async fn emit_thread_stop_lifecycle(sess: &Session) {

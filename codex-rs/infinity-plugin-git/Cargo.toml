@@ -1,0 +1,22 @@
+[package]
+name = "infinity-plugin-git"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+git2 = { version = "0.21", features = ["https", "ssh", "vendored-libgit2", "vendored-openssl"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+foreign-types = "0.3"
+libgit2-sys = "0.18.9"
+openssl = { version = "0.10", features = ["vendored"] }
+
+[dev-dependencies]
+tempfile = { workspace = true }

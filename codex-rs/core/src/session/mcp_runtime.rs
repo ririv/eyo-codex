@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 //! Thread MCP runtime projection and publication.
 //!
 //! This module owns the small correctness boundary between immutable session
@@ -12,6 +13,7 @@ use codex_config::McpServerTransportConfig;
 use codex_file_system::WindowsSandboxSelection;
 use codex_mcp::CODEX_APPS_MCP_SERVER_NAME;
 use codex_mcp::ElicitationReviewerHandle;
+use codex_mcp::McpReloadConnections;
 use codex_mcp::McpServerKey;
 use codex_mcp::McpServerRegistration;
 use codex_mcp::McpStartupPolicy;
@@ -112,6 +114,7 @@ impl Session {
         auth: Option<CodexAuth>,
         mcp_projection: McpRuntimeProjection,
         resolved_environments: &TurnEnvironmentSnapshot,
+        reload: Option<McpReloadConnections>,
     ) -> anyhow::Result<()> {
         let config = Self::build_per_turn_config(
             session_configuration,
@@ -130,10 +133,11 @@ impl Session {
             local_process_cwd,
             disabled_plugin_ids: session_configuration.disabled_plugin_ids.clone(),
         };
-        self.publish_mcp_runtime(
+        self.publish_mcp_runtime_with_reload(
             &desired,
             std::future::ready(mcp_projection).boxed(),
             Some(self.mcp_elicitation_reviewer()),
+            reload,
         )
         .instrument(info_span!(
             "session_init.mcp_manager_init",
@@ -307,6 +311,22 @@ impl Session {
         projection_future: BoxFuture<'_, McpRuntimeProjection>,
         elicitation_reviewer: Option<ElicitationReviewerHandle>,
     ) {
+        self.publish_mcp_runtime_with_reload(
+            desired,
+            projection_future,
+            elicitation_reviewer,
+            None,
+        )
+        .await;
+    }
+
+    async fn publish_mcp_runtime_with_reload(
+        &self,
+        desired: &McpDesiredState,
+        projection_future: BoxFuture<'_, McpRuntimeProjection>,
+        elicitation_reviewer: Option<ElicitationReviewerHandle>,
+        reload: Option<McpReloadConnections>,
+    ) {
         let mcp_projection = self
             .project_selected_environment_mcp_servers(
                 &desired.config,
@@ -317,7 +337,13 @@ impl Session {
         let selected_plugins = mcp_projection.selected_plugins.clone();
         let input = self.build_mcp_runtime_input(desired, mcp_projection, elicitation_reviewer);
         AuthStorageOriginator::from_client_name(&desired.originator)
-            .scope(self.services.mcp_runtime.replace(input))
+            .scope(async {
+                let runtime = &self.services.mcp_runtime;
+                match reload {
+                    Some(reload) => runtime.replace_after_reload(input, reload).await,
+                    None => runtime.replace(input).await,
+                }
+            })
             .await;
         self.services.thread_extension_data.insert(selected_plugins);
     }

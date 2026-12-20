@@ -1,7 +1,10 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::collections::VecDeque;
 use std::collections::hash_map::Entry;
+#[cfg(unix)]
+use std::os::fd::AsRawFd;
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 use std::sync::atomic::Ordering;
@@ -182,6 +185,8 @@ struct Inner {
 pub(crate) struct LocalProcess {
     inner: Arc<Inner>,
     runtime_paths: Option<ExecServerRuntimeOptions>,
+    #[cfg(unix)]
+    spawn_provider: Option<Arc<dyn infinity_exec_hooks::server::ProcessSpawnProvider>>,
 }
 
 struct LocalExecProcess {
@@ -211,6 +216,9 @@ impl LocalProcess {
             ExecServerTelemetry::default(),
             runtime_paths,
             /*rpc_output_retention*/ None,
+            #[cfg(unix)]
+            /*spawn_provider*/
+            None,
         )
     }
 
@@ -219,12 +227,17 @@ impl LocalProcess {
         telemetry: ExecServerTelemetry,
         runtime_paths: ExecServerRuntimeOptions,
         output_retention: Duration,
+        #[cfg(unix)] spawn_provider: Option<
+            Arc<dyn infinity_exec_hooks::server::ProcessSpawnProvider>,
+        >,
     ) -> Self {
         Self::with_runtime_paths(
             notifications,
             telemetry,
             Some(runtime_paths),
             Some(output_retention),
+            #[cfg(unix)]
+            spawn_provider,
         )
     }
 
@@ -233,6 +246,9 @@ impl LocalProcess {
         telemetry: ExecServerTelemetry,
         runtime_paths: Option<ExecServerRuntimeOptions>,
         rpc_output_retention: Option<Duration>,
+        #[cfg(unix)] spawn_provider: Option<
+            Arc<dyn infinity_exec_hooks::server::ProcessSpawnProvider>,
+        >,
     ) -> Self {
         let requests = notifications.request_sender();
         Self {
@@ -247,6 +263,8 @@ impl LocalProcess {
                 telemetry,
             }),
             runtime_paths,
+            #[cfg(unix)]
+            spawn_provider,
         }
     }
 
@@ -411,6 +429,21 @@ impl LocalProcess {
                 &self.inner.credential_brokers,
             )
             .await?;
+        #[cfg(unix)]
+        let spawn_preparation = self
+            .spawn_provider
+            .as_ref()
+            .map(|provider| provider.prepare(params.metadata.as_ref()))
+            .transpose()
+            .map_err(internal_error)?
+            .unwrap_or_default();
+        #[cfg(unix)]
+        prepared.extend_child_environment(
+            spawn_preparation
+                .environment
+                .iter()
+                .map(|(name, value)| (name.clone(), value.clone())),
+        );
         let sandbox = prepared.backend();
         let sandbox_type = match sandbox {
             SandboxType::None => Some(ProcessSandboxType::None),
@@ -437,7 +470,13 @@ impl LocalProcess {
         #[cfg(unix)]
         let inherited_fds = snapshot_file
             .iter()
-            .map(std::os::fd::AsRawFd::as_raw_fd)
+            .map(AsRawFd::as_raw_fd)
+            .chain(
+                spawn_preparation
+                    .inherited_files
+                    .iter()
+                    .map(AsRawFd::as_raw_fd),
+            )
             .collect::<Vec<_>>();
         #[cfg(not(unix))]
         let inherited_fds = Vec::new();
@@ -1422,6 +1461,9 @@ mod tests {
             ExecServerTelemetry::default(),
             /*runtime_paths*/ None,
             /*rpc_output_retention*/ None,
+            #[cfg(unix)]
+            /*spawn_provider*/
+            None,
         );
         let proxy_config = RemoteNetworkProxyConfig::from_effective_config(&NetworkProxyConfig {
             enabled: true,
@@ -1532,6 +1574,9 @@ mod tests {
                 telemetry,
                 /*runtime_paths*/ None,
                 /*rpc_output_retention*/ None,
+                #[cfg(unix)]
+                /*spawn_provider*/
+                None,
             ),
             metrics,
             exporter,

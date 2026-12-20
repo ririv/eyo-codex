@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::ffi::OsString;
@@ -459,6 +460,31 @@ impl McpServerConnectionIdentity {
                 .as_ref()
                 .map(StoredOAuthCredentialSnapshot::credentials)
         })
+    }
+
+    /// 不保留无法比较两次运行实际凭据的连接。
+    pub(crate) fn reload_credentials_known(&self) -> bool {
+        if self.oauth_store_was_contended || self.oauth_credentials().is_err() {
+            return false;
+        }
+        match &self.transport {
+            McpServerTransportConfig::Stdio { env_vars, .. } => {
+                !env_vars.iter().any(|variable| variable.is_remote_source())
+                    && (self.credential_policy != McpCredentialPolicy::ExecutorOnly
+                        || env_vars.is_empty())
+            }
+            McpServerTransportConfig::StreamableHttp {
+                http_headers_helper,
+                bearer_token_env_var,
+                env_http_headers,
+                ..
+            } => {
+                http_headers_helper.is_none()
+                    && (self.credential_policy != McpCredentialPolicy::ExecutorOnly
+                        || (bearer_token_env_var.is_none()
+                            && env_http_headers.as_ref().is_none_or(HashMap::is_empty)))
+            }
+        }
     }
 
     pub(crate) fn oauth_credentials_changed(

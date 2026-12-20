@@ -1,4 +1,6 @@
+# ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 [workspace]
+exclude = ["infinity-app-server"]
 members = [
     "aws-auth",
     "analytics",
@@ -88,9 +90,23 @@ members = [
     "linux-sandbox",
     "lmstudio",
     "login",
+    "infinity-agent-tools",
+    "infinity-app-host",
+    "infinity-code-mode",
+    "infinity-execution-environments",
+    "infinity-exec-server",
+    "infinity-exec-hooks",
+    "infinity-file-lock",
+    "infinity-platform",
+    "infinity-plugin-git",
+    "infinity-plugin-host-api",
+    "infinity-plugin-host-v8",
+    "infinity-runtime-provider",
+    "infinity-runtime-provider-protocol",
     "codex-mcp",
     "memories/read",
     "memories/write",
+    "infinity-model-provider",
     "mermaid",
     "message-board",
     "message-board-mcp",
@@ -275,10 +291,19 @@ codex-keyring-store = { path = "keyring-store" }
 codex-linux-sandbox = { path = "linux-sandbox" }
 codex-lmstudio = { path = "lmstudio" }
 codex-login = { path = "login" }
+infinity-agent-tools = { path = "infinity-agent-tools" }
+infinity-execution-environments = { path = "infinity-execution-environments" }
+infinity-plugin-git = { path = "infinity-plugin-git" }
+infinity-plugin-host-api = { path = "infinity-plugin-host-api" }
+infinity-plugin-host-v8 = { path = "infinity-plugin-host-v8" }
+infinity-file-lock = { path = "infinity-file-lock" }
+infinity-exec-hooks = { path = "infinity-exec-hooks" }
+infinity-platform = { path = "infinity-platform" }
 codex-mermaid = { path = "mermaid" }
 codex-message-history = { path = "message-history" }
 codex-memories-extension = { path = "ext/memories" }
 codex-web-search-extension = { path = "ext/web-search" }
+infinity-model-provider = { path = "infinity-model-provider" }
 codex-memories-read = { path = "memories/read" }
 codex-memories-write = { path = "memories/write" }
 codex-mcp = { path = "codex-mcp" }

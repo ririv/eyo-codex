@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 use crate::function_tool::FunctionCallError;
 use crate::tools::context::ToolInvocation;
 use crate::tools::context::ToolPayload;
@@ -218,21 +219,19 @@ impl CodeModeExecuteHandler {
             PUBLIC_TOOL_NAME,
             handler_span,
         );
-        let result = match payload {
-            ToolPayload::Custom { input } if is_exec_tool_name(&tool_name) => self
+        let result = match self.decode_source(&tool_name, payload) {
+            Ok(source) => self
                 .execute(
                     session,
                     step_context,
                     call_id.into(),
                     originating_call,
-                    input,
+                    source,
                     &mut telemetry,
                 )
                 .await
                 .map(boxed_tool_output),
-            _ => Err(FunctionCallError::RespondToModel(format!(
-                "{PUBLIC_TOOL_NAME} expects raw JavaScript source text"
-            ))),
+            Err(error) => Err(error),
         };
         telemetry.finish(
             result
@@ -241,10 +240,40 @@ impl CodeModeExecuteHandler {
         );
         result
     }
+
+    fn decode_source(
+        &self,
+        tool_name: &ToolName,
+        payload: ToolPayload,
+    ) -> Result<String, FunctionCallError> {
+        if !is_exec_tool_name(tool_name) {
+            return Err(FunctionCallError::RespondToModel(format!(
+                "Unexpected tool name for {PUBLIC_TOOL_NAME}"
+            )));
+        }
+        match (&self.spec, payload) {
+            (ToolSpec::Freeform(_), ToolPayload::Custom { input }) => Ok(input),
+            (ToolSpec::Function(_), ToolPayload::Function { arguments }) => {
+                infinity_model_provider::responses_code_mode::decode_exec_source(&arguments)
+                    .map_err(|err| {
+                        FunctionCallError::RespondToModel(format!(
+                            "{PUBLIC_TOOL_NAME} expects JavaScript in the code argument: {err}"
+                        ))
+                    })
+            }
+            _ => Err(FunctionCallError::RespondToModel(format!(
+                "{PUBLIC_TOOL_NAME} received a call that does not match its tool declaration"
+            ))),
+        }
+    }
 }
 
 impl CoreToolRuntime for CodeModeExecuteHandler {
     fn matches_kind(&self, payload: &ToolPayload) -> bool {
-        matches!(payload, ToolPayload::Custom { .. })
+        matches!(
+            (&self.spec, payload),
+            (ToolSpec::Freeform(_), ToolPayload::Custom { .. })
+                | (ToolSpec::Function(_), ToolPayload::Function { .. })
+        )
     }
 }

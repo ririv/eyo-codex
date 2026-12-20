@@ -1,0 +1,20 @@
+[package]
+name = "infinity-agent-tools"
+publish = false
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+codex-core = { workspace = true }
+codex-extension-api = { workspace = true }
+codex-protocol = { workspace = true }
+codex-thread-store = { workspace = true }
+codex-tools = { workspace = true }
+codex-utils-path-uri = { workspace = true }
+infinity-execution-environments = { workspace = true }
+serde = { workspace = true, features = ["derive"] }
+serde_json = { workspace = true }

@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 //! Exec-server stdio and WebSocket listeners. Configured authentication gates
 //! WebSocket upgrades; unauthenticated listeners remain supported for compatibility.
 
@@ -119,6 +120,7 @@ pub(crate) async fn run_transport(
     telemetry: ExecServerTelemetry,
     http_client_factory: HttpClientFactory,
     request_dispatch_mode: RequestDispatchMode,
+    #[cfg(unix)] spawn_provider: Option<Arc<dyn infinity_exec_hooks::server::ProcessSpawnProvider>>,
     websocket_auth: WebsocketAuthSettings,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     match parse_listen_url(listen_url)? {
@@ -129,6 +131,8 @@ pub(crate) async fn run_transport(
                 telemetry,
                 http_client_factory,
                 request_dispatch_mode,
+                #[cfg(unix)]
+                spawn_provider,
                 policy_from_settings(&websocket_auth)?,
             )
             .await
@@ -141,11 +145,13 @@ pub(crate) async fn run_transport(
                 )
                 .into());
             }
-            let processor = ConnectionProcessor::new_with_telemetry(
+            let processor = ConnectionProcessor::new_with_process_spawn_provider(
                 runtime_paths,
                 telemetry,
                 http_client_factory,
                 request_dispatch_mode,
+                #[cfg(unix)]
+                spawn_provider,
             );
             run_stdio(io::stdin(), io::stdout(), mode, processor).await?;
             Ok(())
@@ -181,15 +187,18 @@ async fn run_websocket_listener(
     telemetry: ExecServerTelemetry,
     http_client_factory: HttpClientFactory,
     request_dispatch_mode: RequestDispatchMode,
+    #[cfg(unix)] spawn_provider: Option<Arc<dyn infinity_exec_hooks::server::ProcessSpawnProvider>>,
     auth_policy: WebsocketAuthPolicy,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     let listener = TcpListener::bind(bind_address).await?;
     let local_addr = listener.local_addr()?;
-    let processor = ConnectionProcessor::new_with_telemetry(
+    let processor = ConnectionProcessor::new_with_process_spawn_provider(
         runtime_paths,
         telemetry,
         http_client_factory,
         request_dispatch_mode,
+        #[cfg(unix)]
+        spawn_provider,
     );
     info!("codex-exec-server listening on ws://{local_addr}");
     println!("ws://{local_addr}");

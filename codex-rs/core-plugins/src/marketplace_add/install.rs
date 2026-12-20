@@ -1,7 +1,27 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 use super::MarketplaceAddError;
 use std::fs;
 use std::path::Path;
 
+#[cfg(any(target_os = "android", target_os = "ios"))]
+pub(super) fn clone_git_source(
+    url: &str,
+    ref_name: Option<&str>,
+    sparse_paths: &[String],
+    destination: &Path,
+) -> Result<(), MarketplaceAddError> {
+    infinity_plugin_git::clone_marketplace(
+        url,
+        ref_name,
+        sparse_paths,
+        destination,
+        std::time::Duration::MAX,
+    )
+    .map(drop)
+    .map_err(MarketplaceAddError::Internal)
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub(super) fn clone_git_source(
     url: &str,
     ref_name: Option<&str>,
@@ -104,6 +124,7 @@ pub(super) fn replace_marketplace_root(
     fs::rename(staged_root, destination)
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn run_git(args: &[&str], cwd: Option<&Path>) -> Result<(), MarketplaceAddError> {
     let mut command = crate::PluginGitMode::Manual.command(Path::new("git"));
     command.args(args);

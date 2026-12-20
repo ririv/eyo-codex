@@ -1,3 +1,4 @@
+# ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 [package]
 name = "codex-message-history"
 version.workspace = true
@@ -14,6 +15,7 @@ workspace = true
 
 [dependencies]
 codex-config = { workspace = true }
+infinity-file-lock = { workspace = true }
 memchr = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }

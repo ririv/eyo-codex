@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 //! Selects a smaller resume context for legacy subagent rollouts.
 //!
 //! Legacy subagents copied the parent's full rollout into every child rollout. Migrating those
@@ -27,7 +28,7 @@ pub(super) async fn select_bounded_context(
     rollout_path: PathBuf,
 ) -> ThreadStoreResult<Option<Vec<RolloutItem>>> {
     tokio::task::spawn_blocking(move || {
-        let file = File::open(rollout_path).map_err(migration_error)?;
+        let file = File::open(&rollout_path).map_err(migration_error)?;
         let mut scanner = ReverseJsonlScanner::new(file)
             .map_err(migration_error)?
             .with_max_record_bytes(super::MAX_ROLLOUT_LINE_BYTES);
@@ -38,7 +39,8 @@ pub(super) async fn select_bounded_context(
                 ScanOutcome::Parsed(value) => value,
                 ScanOutcome::Rejected(_) => continue,
             };
-            let Ok(Some(line)) = line_parser::parse_legacy_rollout_value(value) else {
+            let Ok(Some(line)) = line_parser::parse_legacy_rollout_value(&rollout_path, value)
+            else {
                 continue;
             };
             if scan.push(line.item) == ModelContextScanProgress::Complete {

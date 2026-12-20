@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 use crate::agent::exceeds_thread_spawn_depth_limit;
 use crate::agent::next_thread_spawn_depth;
 use crate::environment_selection::TurnEnvironmentSnapshot;
@@ -1343,7 +1344,17 @@ fn register_code_mode_executors(
         );
     let exec_definitions = incremental_exec_enabled.then(|| Arc::new(exec_definitions));
     let execute_handler = CodeModeExecuteHandler::new(
-        create_code_mode_tool(exec_description),
+        infinity_model_provider::responses_code_mode::exec_tool_spec(
+            turn_context
+                .extension_data
+                .get::<infinity_model_provider::responses_code_mode::CodeModeTransport>()
+                .as_deref()
+                .copied()
+                .unwrap_or_default(),
+            codex_code_mode::PUBLIC_TOOL_NAME,
+            exec_description,
+            create_code_mode_tool,
+        ),
         code_mode_nested_tool_specs,
         catalog_format,
     );
@@ -1539,7 +1550,35 @@ fn add_shell_tools(context: &CoreToolPlanContext<'_>, registry: &mut ToolRegistr
                 .is_some_and(|shell| shell.shell_type == crate::shell::ShellType::PowerShell)
         }),
     };
-    if features.enabled(Feature::UnifiedExec) {
+    if context.environments.only_process_free_environments() {
+        // 同一份工具声明覆盖所有可选执行器。无内嵌执行器时不注册，全部支持时才允许并行。
+        let capabilities = context
+            .environments
+            .turn_environments()
+            .filter_map(|environment| {
+                environment
+                    .environment()
+                    .get_exec_backend()
+                    .embedded_command_runner()
+                    .map(|runner| {
+                        (
+                            runner.supports_parallel_tool_calls(),
+                            runner.execution_profiles().to_vec(),
+                        )
+                    })
+            })
+            .reduce(|mut a, b| {
+                a.1.retain(|profile| b.1.contains(profile));
+                (a.0 && b.0, a.1)
+            });
+        if let Some((supports_parallel, execution_profiles)) = capabilities {
+            registry.add(ExecCommandHandler::embedded(
+                options,
+                supports_parallel,
+                execution_profiles,
+            ));
+        }
+    } else if features.enabled(Feature::UnifiedExec) {
         registry.add(ExecCommandHandler::new(options));
         registry.add(WriteStdinHandler);
     } else {

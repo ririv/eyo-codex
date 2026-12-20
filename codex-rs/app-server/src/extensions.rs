@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 use std::sync::Arc;
 use std::sync::Weak;
 use std::time::Duration;
@@ -18,7 +19,6 @@ use codex_extension_api::ExtensionWarning;
 use codex_extension_api::TurnStartAdmission;
 use codex_goal_extension::GoalExtensionConfig;
 use codex_goal_extension::GoalService;
-use codex_http_client::HttpClientFactory;
 use codex_login::AuthManager;
 use codex_protocol::ThreadId;
 use codex_protocol::protocol::Event;
@@ -45,8 +45,6 @@ pub(crate) struct ThreadExtensionDependencies {
     pub(crate) environment_manager: Arc<EnvironmentManager>,
     pub(crate) executor_skill_provider: Arc<dyn codex_skills_extension::SkillProvider>,
     pub(crate) cloud_skill_provider: Option<Arc<dyn codex_skills_extension::SkillProvider>>,
-    pub(crate) git_attribution_base_url: String,
-    pub(crate) http_client_factory: HttpClientFactory,
     /// Process-scoped queue shared by idle dispatch and app-server requests.
     pub(crate) queue_service: Option<Arc<QueuedItemService>>,
     pub(crate) turn_start_admission: Option<Arc<dyn TurnStartAdmission>>,
@@ -55,6 +53,7 @@ pub(crate) struct ThreadExtensionDependencies {
 pub(crate) fn thread_extensions(
     config: &Config,
     dependencies: ThreadExtensionDependencies,
+    hooks: &dyn crate::host_hooks::AppServerHooks,
 ) -> Arc<ExtensionRegistry<Config>> {
     let ThreadExtensionDependencies {
         thread_state_manager,
@@ -68,8 +67,6 @@ pub(crate) fn thread_extensions(
         environment_manager,
         executor_skill_provider,
         cloud_skill_provider,
-        git_attribution_base_url,
-        http_client_factory,
         queue_service,
         turn_start_admission,
     } = dependencies;
@@ -109,12 +106,7 @@ pub(crate) fn thread_extensions(
             },
         );
     }
-    codex_git_attribution::install(
-        &mut builder,
-        auth_manager.clone(),
-        git_attribution_base_url,
-        http_client_factory,
-    );
+    hooks.install_product_extensions(&mut builder, auth_manager.clone(), config);
     let board_manager = thread_manager.clone();
     let board_host =
         move |root| codex_agent_message_board_host::local_board_host(board_manager.clone(), root);
@@ -155,6 +147,7 @@ pub(crate) fn thread_extensions(
         },
     );
     builder.model_request_contributor(sample_responses);
+    hooks.install_extensions(&mut builder);
     Arc::new(builder.build())
 }
 

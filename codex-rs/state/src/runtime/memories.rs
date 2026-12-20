@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 #[path = "memory_readiness.rs"]
 mod readiness;
 
@@ -10,7 +11,6 @@ use crate::model::Stage1JobClaim;
 use crate::model::Stage1JobClaimOutcome;
 use crate::model::Stage1Output;
 use crate::model::Stage1StartupClaimParams;
-use crate::model::ThreadRow;
 use crate::sqlite::SqlitePoolWriteExt;
 use crate::sqlite::SqliteWriteQueryExt;
 use chrono::DateTime;
@@ -33,11 +33,27 @@ const DEFAULT_RETRY_REMAINING: i64 = 3;
 pub struct MemoryStore {
     pool: Arc<SqlitePool>,
     state_pool: Arc<SqlitePool>,
+    storage_paths: Option<Arc<dyn crate::storage_paths::StoragePathPolicy>>,
 }
 
 impl MemoryStore {
-    pub(crate) fn new(pool: Arc<SqlitePool>, state_pool: Arc<SqlitePool>) -> Self {
-        Self { pool, state_pool }
+    pub(crate) fn new(
+        pool: Arc<SqlitePool>,
+        state_pool: Arc<SqlitePool>,
+        storage_paths: Option<Arc<dyn crate::storage_paths::StoragePathPolicy>>,
+    ) -> Self {
+        Self {
+            pool,
+            state_pool,
+            storage_paths,
+        }
+    }
+
+    fn read_thread_metadata(
+        &self,
+        row: &sqlx::sqlite::SqliteRow,
+    ) -> anyhow::Result<ThreadMetadata> {
+        super::read_thread_metadata_with_paths(row, self.storage_paths.as_deref())
     }
 
     pub(crate) async fn close(&self) {
@@ -265,7 +281,7 @@ FROM threads
             .fetch_all(self.state_pool.as_ref())
             .await?
             .into_iter()
-            .map(|row| ThreadRow::try_from_row(&row).and_then(ThreadMetadata::try_from))
+            .map(|row| self.read_thread_metadata(&row))
             .collect::<Result<Vec<_>, _>>()?;
 
         let mut claimed = Vec::new();
@@ -626,8 +642,7 @@ WHERE threads.id = ? AND threads.memory_mode = 'enabled'
         .fetch_optional(self.state_pool.as_ref())
         .await?;
 
-        row.map(|row| ThreadRow::try_from_row(&row).and_then(ThreadMetadata::try_from))
-            .transpose()
+        row.map(|row| self.read_thread_metadata(&row)).transpose()
     }
 
     /// Marks a thread as polluted and enqueues phase-2 forgetting when the

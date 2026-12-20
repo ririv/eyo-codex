@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -20,6 +21,7 @@ use serde::Deserialize;
 use serde::Serialize;
 
 use crate::JSONRPCErrorError;
+use crate::ProcessFileSystemIsolation;
 use crate::ProcessId;
 
 pub const INITIALIZE_METHOD: &str = "initialize";
@@ -153,6 +155,12 @@ fn unknown_executor_version() -> String {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EnvironmentCapabilities {
+    /// How filesystem isolation is enforced for processes started by this executor.
+    #[serde(
+        default,
+        skip_serializing_if = "ProcessFileSystemIsolation::is_per_command"
+    )]
+    pub process_filesystem_isolation: ProcessFileSystemIsolation,
     /// Whether `exec` accepts instructions for launching an executor-local network proxy.
     #[serde(default)]
     network_proxy_launch: bool,
@@ -328,6 +336,7 @@ impl EnvironmentInfo {
             temporary_directories: Some(temporary_directories),
             temp_dir,
             capabilities: EnvironmentCapabilities {
+                process_filesystem_isolation: ProcessFileSystemIsolation::PerCommand,
                 network_proxy_launch: true,
                 network_proxy_review_domains: true,
                 network_proxy_transparent_tcp: cfg!(target_os = "linux"),
@@ -1386,6 +1395,7 @@ mod tests {
     use super::FsReadFileParams;
     use super::HttpRequestParams;
     use super::NetworkProxyCapabilities;
+    use super::ProcessFileSystemIsolation;
     use super::ProcessId;
     use super::ProcessSandboxType;
     use super::ShellInfo;
@@ -1635,6 +1645,7 @@ mod tests {
         assert_eq!(
             capabilities,
             EnvironmentCapabilities {
+                process_filesystem_isolation: ProcessFileSystemIsolation::PerCommand,
                 network_proxy_launch: true,
                 network_proxy_review_domains: false,
                 network_proxy_transparent_tcp: false,

@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 use chrono::DateTime;
 use chrono::Utc;
 use codex_otel::auth_storage::Operation;
@@ -214,7 +215,7 @@ pub(super) trait AuthStorageBackend: Debug + Send + Sync {
                 .create(true)
                 .truncate(false)
                 .open(home.join("auth.lock"))?;
-            file.lock()?;
+            infinity_file_lock::lock(&file)?;
             Some(file)
         } else {
             None

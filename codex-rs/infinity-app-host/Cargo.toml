@@ -1,0 +1,132 @@
+[package]
+edition.workspace = true
+name = "infinity-app-host"
+publish = false
+version = "0.1.0"
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+infinity-agent-tools = { workspace = true }
+infinity-execution-environments = { workspace = true }
+infinity-exec-hooks = { workspace = true }
+infinity-code-mode = { path = "../infinity-code-mode" }
+infinity-model-provider = { workspace = true }
+anyhow = { workspace = true }
+async-trait = "0.1.89"
+axum = { workspace = true, default-features = false, features = ["http1", "json", "tokio", "ws", "query"] }
+base64 = { workspace = true }
+bytes = { workspace = true }
+dotenvy = { workspace = true }
+futures-util = "0.3"
+http = { workspace = true }
+lazy_static = "1.4"
+log = { workspace = true }
+mime_guess = { workspace = true }
+# Android 沿用 log/logcat；同时保留上游 app-server 的 tracing 初始化。
+tracing = { workspace = true, features = ["log"] }
+openssl = { version = "0.10", features = ["vendored"] }
+reqwest = { workspace = true, features = ["rustls-tls"] }
+russh = { version = "0.56.0", default-features = false, features = ["ring"] }
+russh-sftp = "3.0.0"
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+shlex = { workspace = true }
+tokio = { workspace = true, features = ["full"] }
+tokio-stream = { workspace = true }
+tokio-util = { workspace = true }
+toml = { workspace = true }
+time = { workspace = true }
+tempfile.workspace = true
+
+# Internal dependencies
+codex-app-server-protocol = { path = "../app-server-protocol" }
+codex-app-server = { workspace = true }
+codex-app-server-transport = { workspace = true }
+codex-model-provider = { workspace = true }
+codex-code-mode-protocol = { workspace = true }
+codex-config = { workspace = true }
+codex-cloud-config = { workspace = true }
+codex-core = { path = "../core" }
+codex-core-plugins = { workspace = true }
+codex-exec-server = { workspace = true }
+codex-extension-api = { workspace = true }
+codex-features = { workspace = true }
+codex-history = { workspace = true }
+codex-http-client = { workspace = true }
+codex-login = { path = "../login" }
+codex-mcp = { workspace = true }
+codex-models-manager = { workspace = true }
+codex-plugin = { workspace = true }
+codex-protocol = { path = "../protocol" }
+codex-rollout = { workspace = true }
+codex-sandboxing = { workspace = true }
+codex-skills = { workspace = true }
+codex-state = { workspace = true }
+codex-shell-command = { workspace = true }
+codex-thread-store = { workspace = true }
+codex-tools = { workspace = true }
+codex-utils-cli = { path = "../utils/cli" }
+codex-utils-head-tail-buffer = { workspace = true }
+codex-utils-path-uri = { workspace = true }
+codex-utils-plugins = { workspace = true }
+infinity-plugin-host-api = { workspace = true }
+infinity-plugin-host-v8 = { workspace = true, optional = true }
+infinity-runtime-provider-protocol = { path = "../infinity-runtime-provider-protocol" }
+env_logger = "0.11.9"
+serde = { workspace = true, features = ["derive"] }
+thiserror = { workspace = true }
+uniffi = { version = "0.31.0", features = ["cli", "tokio"] }
+url = { workspace = true }
+uuid = { workspace = true }
+html5gum = { version = "0.8.4", default-features = false }
+xmlparser = "0.13.6"
+
+[dev-dependencies]
+sqlx = { workspace = true }
+core_test_support = { workspace = true }
+pretty_assertions = { workspace = true }
+tokio-tungstenite = { workspace = true }
+wiremock = { workspace = true }
+
+[features]
+default = []
+desktop = ["plugin-host-v8"]
+native-code-mode = ["infinity-code-mode/native-v8"]
+webview-code-mode = ["infinity-code-mode/webview"]
+plugin-host-v8 = ["dep:infinity-plugin-host-v8"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+android_logger = "0.13"
+jni = "0.21"
+tree-sitter = { workspace = true }
+tree-sitter-bash = { workspace = true }
+# 上游安装 subscriber 后仍将 tracing 事件送至既有 logcat 入口。
+tracing = { workspace = true, features = ["log-always"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# 嵌入式宿主明确选择原生 kqueue；FSEvents 在多路径注册时同步阻塞请求线程。
+# 这是依赖特性合并，不在宿主中重新实现文件监听，也不使用轮询降级。
+notify = { workspace = true, features = ["macos_kqueue"] }
+
+[target.'cfg(any(target_os = "ios", target_os = "macos"))'.dependencies]
+security-framework = { version = "3", features = ["OSX_10_15"] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+core-foundation = "0.10"
+sqlx = { workspace = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring = { workspace = true, features = ["async-secret-service", "crypto-rust", "tokio"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security_Credentials"] }
+
+[[bin]]
+name = "ui_ws_server"
+path = "src/bin/ui_ws_server.rs"
+required-features = ["desktop"]

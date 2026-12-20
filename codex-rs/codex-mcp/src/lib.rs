@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 pub use auth::McpRequestAuth;
 pub use auth::McpRequestAuthProvider;
 pub use binding::McpBinding;
@@ -33,6 +34,7 @@ pub use resource_client::McpResourceReadResult;
 pub use resource_client::McpResourceServerCacheKey;
 pub use rmcp::model::ReadResourceRequestParams;
 pub use rmcp_client::MCP_NETWORK_POLICY_META_CAPABILITY;
+pub use runtime::McpReloadConnections;
 pub use runtime::McpRuntime;
 pub use runtime::McpRuntimeContext;
 pub use runtime::McpRuntimeInput;

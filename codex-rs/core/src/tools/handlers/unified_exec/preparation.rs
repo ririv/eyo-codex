@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 //! Resolves exec arguments against the selected environment and effective turn permissions.
 //! The live handler emits its skill event between parsing and preparation.
 
@@ -168,9 +169,14 @@ impl<'a> ParsedExecCommand<'a> {
         step: &'a StepContext,
         turn_environment: &'a TurnEnvironment,
     ) -> Result<Self, FunctionCallError> {
+        let environment = turn_environment.environment();
+        if !environment.supports_process_execution() {
+            return Err(FunctionCallError::RespondToModel(
+                "The selected environment does not support starting processes.".to_string(),
+            ));
+        }
         let workdir: ExecCommandWorkdirArgs = parse_arguments(arguments)?;
         let cwd = workdir.resolve_cwd(turn_environment)?;
-        let environment = turn_environment.environment();
 
         // Remote executors enforce URI-native sandbox policy themselves. Only a host-local
         // sandbox needs a native cwd for resolving paths nested in the permissions config.
@@ -212,6 +218,11 @@ impl<'a> ParsedExecCommand<'a> {
                 parse_arguments(arguments)?
             }
         };
+        if args.execution.is_some() {
+            return Err(FunctionCallError::RespondToModel(
+                "当前执行环境不支持指定 execution。".into(),
+            ));
+        }
         if args.tty && !session.features().enabled(Feature::UnifiedExecTty) {
             return Err(FunctionCallError::RespondToModel(
                 "TTY execution is disabled by config; omit `tty` or set it to false.".to_string(),

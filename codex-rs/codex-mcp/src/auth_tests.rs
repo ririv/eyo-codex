@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 use super::*;
 
 use base64::Engine;
@@ -11,7 +12,6 @@ use codex_http_client::HttpClientFactory;
 use codex_http_client::NetworkPolicyController;
 use codex_http_client::OutboundProxyPolicy;
 use codex_login::AuthCredentialsStoreMode;
-use codex_login::AuthManager;
 use codex_login::AuthRouteConfig;
 use codex_runtime_agent_instance::AgentHostAuthorization;
 use codex_runtime_agent_instance::RuntimeAuthManager;
@@ -39,6 +39,60 @@ impl codex_login::ExternalAuth for RotatingAuth {
     }
 }
 
+fn external_chatgpt_auth(session: &str, token: &str, account: &str) -> CodexAuth {
+    let claims = json!({
+        "iss": "https://auth.openai.com/", "session_id": session, "jti": token,
+        "https://api.openai.com/auth": {"user_id": "user-a", "chatgpt_account_id": account}
+    });
+    let payload = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string());
+    CodexAuth::from_external_chatgpt_tokens(
+        &format!("header.{payload}.signature"),
+        account,
+        /*chatgpt_plan_type*/ None,
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn managed_chatgpt_mcp_resolves_current_credentials_only_when_requested() -> anyhow::Result<()>
+{
+    let home = tempfile::tempdir()?;
+    let factory = HttpClientFactory::new(OutboundProxyPolicy::ReqwestDefault);
+    let manager = Arc::new(
+        AuthManager::new(
+            home.path().to_path_buf(),
+            /*enable_codex_api_key_env*/ false,
+            AuthCredentialsStoreMode::Ephemeral,
+            /*forced_chatgpt_workspace_id*/ None,
+            /*chatgpt_base_url*/ None,
+            AuthKeyringBackendKind::Direct,
+            AuthRouteConfig::from_http_client_factory(factory),
+        )
+        .await,
+    );
+    let initial = external_chatgpt_auth("session-a", "initial", "workspace-a");
+    let refreshed = external_chatgpt_auth("session-a", "refreshed", "workspace-a");
+    let source = Arc::new(RotatingAuth(std::sync::RwLock::new(initial.clone())));
+    manager.set_external_auth(source.clone()).await?;
+    *source.0.write().unwrap() = refreshed.clone();
+
+    let identity = manager.auth_cached();
+    let provider = chatgpt_credentials(identity.as_ref(), Some(&manager)).unwrap();
+    assert_eq!(
+        manager.auth_cached().unwrap().get_token()?,
+        initial.get_token()?
+    );
+    let headers = provider.apply_auth_headers(HeaderMap::new()).await?;
+    assert_eq!(
+        headers["authorization"],
+        format!("Bearer {}", refreshed.get_token()?)
+    );
+
+    *source.0.write().unwrap() = external_chatgpt_auth("session-b", "other", "workspace-b");
+    assert!(provider.apply_auth_headers(HeaderMap::new()).await.is_err());
+    Ok(())
+}
+
 #[tokio::test]
 async fn deferred_connection_keeps_runtime_source_and_captured_account_policy() -> anyhow::Result<()>
 {
@@ -56,22 +110,8 @@ async fn deferred_connection_keeps_runtime_source_and_captured_account_policy() 
             .mount(&server)
             .await;
         let home = tempfile::tempdir()?;
-        let oauth = |session, token| {
-            let claims = json!({
-                "iss": "https://auth.openai.com/", "session_id": session, "jti": token,
-                "https://api.openai.com/auth": {"user_id": "user-a", "chatgpt_account_id": "workspace-a"}
-            });
-            let payload =
-                base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(claims.to_string());
-            CodexAuth::from_external_chatgpt_tokens(
-                &format!("header.{payload}.signature"),
-                "workspace-a",
-                /*chatgpt_plan_type*/ None,
-            )
-            .unwrap()
-        };
-        let initial = oauth("session-a", "initial");
-        let refreshed = oauth("session-a", "refreshed");
+        let initial = external_chatgpt_auth("session-a", "initial", "workspace-a");
+        let refreshed = external_chatgpt_auth("session-a", "refreshed", "workspace-a");
         let source = Arc::new(RotatingAuth(std::sync::RwLock::new(initial.clone())));
         let controller = NetworkPolicyController::default();
         let policy = controller.policy();
@@ -189,7 +229,8 @@ async fn deferred_connection_keeps_runtime_source_and_captured_account_policy() 
                 .count(),
             1
         );
-        *source.0.write().unwrap() = oauth("another-session", "replacement");
+        *source.0.write().unwrap() =
+            external_chatgpt_auth("another-session", "replacement", "workspace-a");
         assert!(provider.resolve(&Default::default()).await.is_err());
         assert_eq!(
             requests

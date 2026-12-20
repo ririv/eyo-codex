@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 //! Path normalization, replacement, metadata inspection, symlink resolution, and atomic writes.
 
 pub(crate) mod env;
@@ -33,6 +34,8 @@ pub fn symlink_metadata_if_exists(path: &Path) -> io::Result<Option<std::fs::Met
 
 pub fn normalize_for_path_comparison(path: impl AsRef<Path>) -> std::io::Result<PathBuf> {
     let canonical = path.as_ref().canonicalize()?;
+    #[cfg(target_os = "android")]
+    let canonical = infinity_platform::android_path::normalize_private_data_alias(canonical);
     Ok(normalize_for_wsl(canonical))
 }
 

@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 //! Session- and turn-scoped helpers for talking to model provider APIs.
 //!
 //! `ModelClient` is intended to live for the lifetime of a Codex session and holds the stable
@@ -171,6 +172,7 @@ use codex_response_debug_context::extract_response_debug_context_from_api_error;
 use codex_response_debug_context::telemetry_api_error_message;
 use codex_response_debug_context::telemetry_transport_error_message;
 use codex_thread_context_ids::ThreadContextIds;
+use infinity_model_provider::responses_collaboration::CollaborationWire;
 
 pub const OPENAI_BETA_HEADER: &str = "OpenAI-Beta";
 pub const X_CODEX_INSTALLATION_ID_HEADER: &str = "x-codex-installation-id";
@@ -1365,6 +1367,7 @@ impl ModelClient {
         include_internal: bool,
     ) -> Result<ResponsesApiRequest> {
         let mut input = prompt.get_formatted_input_for_request(model_info);
+        CollaborationWire::for_provider(self.state.provider.info()).prepare_input(&mut input)?;
         if !self.reasoning_effort_override_enabled(model_info) {
             // Unsupported models and disabled overrides must also accept saved history.
             // Filter only the request copy; persisted history remains unchanged.
@@ -3074,6 +3077,35 @@ impl ModelClientSession {
     ) -> Result<OpenedModelResponse> {
         let wire_api = self.client.state.provider.info().wire_api;
         match wire_api {
+            WireApi::AnthropicMessages => {
+                let client_setup = self
+                    .client
+                    .current_client_setup(ClientRouting::Workspace)
+                    .await?;
+                let stream = infinity_model_provider::stream_model_provider_turn(
+                    infinity_model_provider::ModelWireProtocol::AnthropicMessages,
+                    client_setup.api_provider,
+                    infinity_model_provider::RuntimeModelSelection {
+                        model: &model_info.slug,
+                        provider_env_key: self.client.state.provider.info().env_key.as_deref(),
+                        reasoning_effort: sampling.reasoning_effort.as_ref(),
+                    },
+                    &prompt.base_instructions,
+                    &prompt.input,
+                    &prompt.tools,
+                )
+                .await?;
+                Ok(OpenedModelResponse {
+                    stream,
+                    wait_for_output: false,
+                    telemetry: session_telemetry.clone(),
+                    trace: InferenceTraceAttempt::disabled(),
+                    client: Arc::clone(&self.client.state),
+                    interceptors: Vec::new(),
+                    continuation: None,
+                    http_completed: None,
+                })
+            }
             WireApi::Responses => {
                 if let Some(generation) = self.client.active_websocket_generation() {
                     if self.websocket_generation != generation {
@@ -3432,6 +3464,7 @@ where
             let event = match event {
                 Ok(ResponseEvent::OutputItemDone(mut item)) => {
                     provider.normalize_completed_output_item(&mut item);
+                    CollaborationWire::for_provider(provider.info()).normalize_completed(&mut item);
                     // Assign IDs after interceptors, which may replace provider items.
                     // Reuse the added event's ID so tracing and the harness agree.
                     if item.id().is_none_or(|id| id.is_empty()) {

@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 use crate::function_tool::FunctionCallError;
 use crate::sandboxing::SandboxPermissions;
 use crate::session::turn_context::TurnEnvironment;
@@ -19,6 +20,7 @@ use serde::Deserialize;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+mod embedded;
 mod exec_command;
 pub(crate) mod preparation;
 mod write_stdin;
@@ -75,6 +77,8 @@ pub(crate) struct ExecCommandArgs {
     tty: bool,
     #[serde(default = "default_exec_yield_time_ms")]
     yield_time_ms: u64,
+    #[serde(default)]
+    execution: Option<embedded::ExecutionArgs>,
     #[serde(default)]
     timeout_ms: Option<u64>,
     #[serde(default)]

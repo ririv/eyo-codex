@@ -1,0 +1,8 @@
+{
+  "models": [
+    {
+      "slug": "deepseek-flash",
+      "tool_mode": "code_mode"
+    }
+  ]
+}

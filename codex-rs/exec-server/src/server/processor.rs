@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -49,6 +50,26 @@ impl ConnectionProcessor {
         http_client_factory: HttpClientFactory,
         request_dispatch_mode: RequestDispatchMode,
     ) -> Self {
+        Self::new_with_process_spawn_provider(
+            runtime_paths,
+            telemetry,
+            http_client_factory,
+            request_dispatch_mode,
+            #[cfg(unix)]
+            /*spawn_provider*/
+            None,
+        )
+    }
+
+    pub(crate) fn new_with_process_spawn_provider(
+        runtime_paths: ExecServerRuntimeOptions,
+        telemetry: ExecServerTelemetry,
+        http_client_factory: HttpClientFactory,
+        request_dispatch_mode: RequestDispatchMode,
+        #[cfg(unix)] spawn_provider: Option<
+            Arc<dyn infinity_exec_hooks::server::ProcessSpawnProvider>,
+        >,
+    ) -> Self {
         // Library callers may bypass CLI startup. Capture the version before serving clients.
         let _ = BuildInfo::get();
         let capability_manager =
@@ -62,7 +83,11 @@ impl ConnectionProcessor {
             }
         });
         Self {
-            session_registry: SessionRegistry::new(telemetry.clone()),
+            session_registry: SessionRegistry::new_with_process_spawn_provider(
+                telemetry.clone(),
+                #[cfg(unix)]
+                spawn_provider,
+            ),
             capability_manager,
             capability_prewarm: Arc::new(AbortOnDropHandle::new(prewarm)),
             runtime_paths,

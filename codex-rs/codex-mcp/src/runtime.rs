@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 //! Runtime support for Model Context Protocol (MCP) servers.
 //!
 //! This module contains the thread-owned MCP runtime and data that describes the
@@ -66,6 +67,7 @@ use crate::client_tool_catalog::CodexAppsToolSnapshot;
 use crate::connection_manager::BindingCatalogRevision;
 use crate::connection_manager::McpConnectionSet;
 use crate::connection_manager::PreviousMcpConnections;
+use crate::connection_manager::PreviousMcpOrigin;
 use crate::connection_pool::McpConnectionPool;
 use crate::elicitation::ElicitationLifecycle;
 use crate::elicitation::ElicitationRequestRouter;
@@ -155,6 +157,25 @@ pub struct McpRuntime {
     ema_auth: OnceLock<crate::ema_auth::EmaAuthContext>,
 }
 
+/// 只在一次重载期间持有旧会话的候选连接；未完成交接时负责关闭这些连接。
+pub struct McpReloadConnections(Option<Arc<McpConnectionSet>>);
+
+enum McpPublication {
+    Refresh,
+    Reconnect,
+    Reload(McpReloadConnections),
+}
+
+impl Drop for McpReloadConnections {
+    fn drop(&mut self) {
+        if let Some(connections) = self.0.take()
+            && let Ok(runtime) = tokio::runtime::Handle::try_current()
+        {
+            runtime.spawn(async move { connections.shutdown().await });
+        }
+    }
+}
+
 struct EventStreamCancellation {
     event_server_available: bool,
     cancel_event_streams_on_server_removal: watch::Sender<()>,
@@ -214,6 +235,23 @@ fn ensure_host_owned_apps_registration(
 }
 
 impl PublishedMcpRuntime {
+    fn empty(prefix_mcp_tool_names: bool) -> Self {
+        Self {
+            startup_input: None,
+            connections: Arc::new(McpConnectionSet::empty(prefix_mcp_tool_names)),
+            config: None,
+            auth: None,
+            auth_token: None,
+            auth_manager: None,
+            auth_owner: None,
+            auth_generation: Arc::new(()),
+            plugins_available: false,
+            ready_selected_capability_roots: Vec::new(),
+            environment_selections: Arc::default(),
+            ready_environments: HashMap::new(),
+            cached_binding: Mutex::new(None),
+        }
+    }
     fn environments_match(
         &self,
         selections: &[TurnEnvironmentSelection],
@@ -317,21 +355,7 @@ impl McpRuntime {
     /// runtime handle before its full MCP inputs are available.
     pub fn empty(prefix_mcp_tool_names: bool) -> Self {
         Self {
-            current: ArcSwap::from_pointee(PublishedMcpRuntime {
-                startup_input: None,
-                connections: Arc::new(McpConnectionSet::empty(prefix_mcp_tool_names)),
-                config: None,
-                auth: None,
-                auth_token: None,
-                auth_manager: None,
-                auth_owner: None,
-                auth_generation: Arc::new(()),
-                plugins_available: false,
-                ready_selected_capability_roots: Vec::new(),
-                environment_selections: Arc::default(),
-                ready_environments: HashMap::new(),
-                cached_binding: Mutex::new(None),
-            }),
+            current: ArcSwap::from_pointee(PublishedMcpRuntime::empty(prefix_mcp_tool_names)),
             catalog_publication: Mutex::new(0),
             superseded_connections: Mutex::default(),
             event_stream_cancellation: Mutex::new(EventStreamCancellation {
@@ -412,15 +436,23 @@ impl McpRuntime {
             pending: &self.reconnect_pending,
             claimed: self.reconnect_pending.swap(false, Ordering::AcqRel),
         };
-        self.publish(input, /*reuse_previous*/ !reconnect.claimed)
-            .await;
+        let publication = if reconnect.claimed {
+            McpPublication::Reconnect
+        } else {
+            McpPublication::Refresh
+        };
+        self.publish(input, publication).await;
         reconnect.claimed = false;
     }
 
     /// Starts fresh connections and returns their complete, refreshed Apps catalog.
     pub async fn replace_fresh(&self, input: McpRuntimeInput) -> anyhow::Result<Vec<ToolInfo>> {
-        self.publish(input, /*reuse_previous*/ false).await;
+        self.publish(input, McpPublication::Reconnect).await;
         self.latest_hard_refresh_codex_apps_tools_cache().await
+    }
+
+    pub async fn replace_after_reload(&self, input: McpRuntimeInput, reload: McpReloadConnections) {
+        self.publish(input, McpPublication::Reload(reload)).await;
     }
 
     /// Revoke a removed thread's EMA access before releasing the registry lock.
@@ -446,11 +478,11 @@ impl McpRuntime {
         {
             let mut input = input.as_ref().clone();
             input.startup_policy = McpStartupPolicy::RetryFailedHttp;
-            self.publish(input, /*reuse_previous*/ true).await;
+            self.publish(input, McpPublication::Refresh).await;
         }
     }
 
-    async fn publish(&self, input: McpRuntimeInput, reuse_previous: bool) {
+    async fn publish(&self, input: McpRuntimeInput, mut publication: McpPublication) {
         // Also cover callers which replace the runtime without Core's dirty-state machinery.
         self.invalidate_apps_tool_refresh();
         let current = self.current.load_full();
@@ -477,7 +509,7 @@ impl McpRuntime {
         let auth = input.auth.clone();
         let auth_manager = input.auth_manager.clone();
         let auth_token = auth.as_ref().and_then(|auth| auth.get_token().ok());
-        if !reuse_previous {
+        if matches!(publication, McpPublication::Reconnect) {
             current.connections.retire_shared_connections();
         }
         let auth_matches = current.auth_matches(auth.as_ref());
@@ -503,6 +535,26 @@ impl McpRuntime {
         let ready_selected_capability_roots = input.ready_selected_capability_roots.clone();
         let environment_selections = Arc::clone(&input.runtime_context.environment_selections);
         let ready_environments = input.runtime_context.ready_environments.clone();
+        let previous = match &publication {
+            McpPublication::Reload(reload) => {
+                reload
+                    .0
+                    .as_deref()
+                    .map(|connections| PreviousMcpConnections {
+                        connections,
+                        origin: PreviousMcpOrigin::Reload,
+                    })
+            }
+            McpPublication::Refresh => Some(PreviousMcpConnections {
+                connections: &current.connections,
+                origin: if same_owner {
+                    PreviousMcpOrigin::SameOwner
+                } else {
+                    PreviousMcpOrigin::DifferentOwner
+                },
+            }),
+            McpPublication::Reconnect => None,
+        };
         let startup_input = if input.startup_policy == McpStartupPolicy::RetryFailedHttp {
             current.startup_input.clone()
         } else {
@@ -513,10 +565,7 @@ impl McpRuntime {
             Box::pin(McpConnectionSet::new(
                 ema_auth,
                 retain_ema.then_some(current.connections.as_ref()),
-                reuse_previous.then_some(PreviousMcpConnections {
-                    connections: &current.connections,
-                    same_owner,
-                }),
+                previous,
                 publication_gate,
                 input,
                 self.elicitation_router.clone(),
@@ -532,6 +581,13 @@ impl McpRuntime {
                         .source()
                         .is_host_owned_apps(CODEX_APPS_MCP_SERVER_NAME, registration.config())
                 });
+        if let McpPublication::Reload(reload) = &mut publication
+            && let Some(discarded) = reload.0.take()
+        {
+            let live = Arc::clone(&connections);
+            // 不让网络关闭阻塞新会话发布。只有已通过身份核对的连接留在新会话。
+            tokio::spawn(async move { discarded.shutdown_except(Some(&live)).await });
+        }
         let mut cancellation = self
             .event_stream_cancellation
             .lock()
@@ -1244,6 +1300,35 @@ impl McpRuntime {
     }
 
     pub async fn shutdown(&self) {
+        self.shutdown_with_reload(/*retain*/ false).await;
+    }
+
+    pub async fn shutdown_for_reload(&self) -> Option<McpReloadConnections> {
+        self.shutdown_with_reload(/*retain*/ true).await
+    }
+
+    async fn shutdown_with_reload(&self, retain: bool) -> Option<McpReloadConnections> {
+        let detached = retain.then(|| {
+            // 卸载后的旧实例不能再从运行时取到候选连接。
+            let prefix = self
+                .current
+                .load()
+                .config
+                .as_ref()
+                .is_some_and(|config| config.prefix_mcp_tool_names);
+            let previous = self
+                .current
+                .swap(Arc::new(PublishedMcpRuntime::empty(prefix)));
+            Arc::clone(&previous.connections)
+        });
+        let reload = detached
+            .as_ref()
+            .filter(|_| !self.reconnect_pending.load(Ordering::Acquire))
+            .map(|current| Arc::new(current.connections_for_reload()))
+            .filter(|connections| connections.has_servers());
+        let handoff = reload
+            .clone()
+            .map(|connections| McpReloadConnections(Some(connections)));
         self.elicitation_router.close().await;
         let superseded = std::mem::take(
             &mut *self
@@ -1251,20 +1336,21 @@ impl McpRuntime {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
-        let current = self.latest_connections();
+        let current = detached.unwrap_or_else(|| self.latest_connections());
         // Keep every publication's cleanup alive if the caller is interrupted.
         let shutdown = tokio::spawn(async move {
             for connections in superseded
                 .into_iter()
                 .filter_map(|connections| connections.upgrade())
             {
-                connections.shutdown_shared_connections().await;
+                connections.shutdown_shared_except(reload.as_deref()).await;
             }
-            current.shutdown().await;
+            current.shutdown_except(reload.as_deref()).await;
         });
         if let Err(error) = shutdown.await {
             warn!("MCP runtime shutdown task failed: {error}");
         }
+        handoff
     }
 }
 

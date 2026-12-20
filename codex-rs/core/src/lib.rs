@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 //! Root of the `codex-core` library.
 
 // Prevent accidental direct writes to stdout/stderr in library code. All
@@ -74,6 +75,7 @@ pub use guardian::ScoreAuthorization as GuardianScoreAuthorization;
 pub use guardian::guardian_policy_model;
 pub use session::prompts::ReplyTo;
 pub use session::turn_context::TurnContext;
+pub use thread_manager::ThreadMcpReload;
 pub use thread_startup_metadata::ThreadStartupMetadata;
 mod agent;
 pub use agent::api::AgentConfigUpdate;

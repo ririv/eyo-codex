@@ -1,3 +1,4 @@
+# ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 [package]
 name = "codex-exec-server"
 version.workspace = true
@@ -19,6 +20,7 @@ ignored-paths = [
 workspace = true
 
 [dependencies]
+infinity-exec-hooks = { workspace = true }
 codex-utils-process = { workspace = true }
 arc-swap = { workspace = true }
 axum = { workspace = true, features = ["http1", "tokio", "ws"] }

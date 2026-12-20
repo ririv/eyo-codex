@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 #![allow(warnings, clippy::all)]
 
 use codex_utils_path as path_utils;
@@ -748,10 +749,12 @@ async fn build_thread_item(
     updated_at: Option<String>,
     preview_filter: PreviewFilter,
 ) -> Option<ThreadItem> {
-    let summary =
-        compression::read_rollout_lines(&path, move |lines| read_head_summary(lines, &filters))
-            .await
-            .ok()??;
+    let summary = compression::read_rollout_lines(&path, {
+        let path = path.clone();
+        move |lines| read_head_summary(&path, lines, &filters)
+    })
+    .await
+    .ok()??;
     if summary.saw_session_meta
         && (matches!(preview_filter, PreviewFilter::IncludeEmpty)
             || summary.preview.is_some()
@@ -955,6 +958,7 @@ pub fn matches_cwd_filters(cwd: &Path, filters: &[PathBuf]) -> bool {
 }
 
 fn read_head_summary(
+    path: &Path,
     lines: &mut dyn Iterator<Item = io::Result<String>>,
     filters: &SummaryFilters,
 ) -> io::Result<Option<HeadTailSummary>> {
@@ -985,7 +989,7 @@ fn read_head_summary(
             continue;
         }
 
-        let parsed = crate::parse_rollout_line(trimmed);
+        let parsed = crate::parse_rollout_line_at(path, trimmed);
         let rollout_line = match parsed {
             Ok(rollout_line) => rollout_line,
             Err(_) => {
@@ -1121,7 +1125,7 @@ pub async fn read_head_for_summary(path: &Path) -> io::Result<Vec<serde_json::Va
         if trimmed.is_empty() {
             continue;
         }
-        if let Ok(rollout_line) = crate::parse_rollout_line(trimmed) {
+        if let Ok(rollout_line) = crate::parse_rollout_line_at(path, trimmed) {
             match rollout_line.item {
                 RolloutItem::SessionMeta(session_meta_line) => {
                     if let Ok(value) = serde_json::to_value(session_meta_line) {
@@ -1208,7 +1212,7 @@ pub async fn read_session_meta_line(path: &Path) -> io::Result<SessionMetaLine> 
         if trimmed.is_empty() {
             continue;
         }
-        let Ok(rollout_line) = crate::parse_rollout_line(trimmed) else {
+        let Ok(rollout_line) = crate::parse_rollout_line_at(path, trimmed) else {
             if let Ok(value) = serde_json::from_str::<serde_json::Value>(trimmed) {
                 crate::recorder::reject_unknown_thread_history_mode(&value).map_err(|error| {
                     io::Error::new(

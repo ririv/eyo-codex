@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 mod arg0_exec_helper;
 mod capability_discovery;
 mod capability_discovery_cache;
@@ -117,6 +118,7 @@ pub use environment::CODEX_EXEC_SERVER_NOISE_CHATGPT_ACCOUNT_ID_ENV_VAR;
 pub use environment::CODEX_EXEC_SERVER_NOISE_ENVIRONMENT_ID_ENV_VAR;
 pub use environment::CODEX_EXEC_SERVER_NOISE_REGISTRY_URL_ENV_VAR;
 pub use environment::CODEX_EXEC_SERVER_URL_ENV_VAR;
+pub use environment::ComposedRemoteEnvironment;
 pub use environment::ConnectionAttemptOutcome;
 pub use environment::Environment;
 pub use environment::EnvironmentConnectionState;
@@ -148,10 +150,14 @@ pub use no_follow::BoundOutput;
 pub use noise_channel::NoiseChannelError;
 pub use noise_channel::NoiseChannelIdentity;
 pub use noise_channel::NoiseChannelPublicKey;
+pub use process::EmbeddedCommandOutput;
+pub use process::EmbeddedCommandRunner;
+pub use process::EmbeddedExecutionProfile;
 pub use process::ExecBackend;
 pub use process::ExecBackendFuture;
 pub use process::ExecProcess;
 pub use process::ExecProcessEvent;
+pub use process::ExecProcessEventLog;
 pub use process::ExecProcessEventReceiver;
 pub use process::ExecProcessFuture;
 pub use process::ExecStartOptions;
@@ -227,6 +233,7 @@ pub use protocol::InitializeParams;
 pub use protocol::InitializeResponse;
 pub use protocol::NetworkPolicyRequestParams;
 pub use protocol::NetworkPolicyRequestResponse;
+pub use protocol::ProcessFileSystemIsolation;
 pub use protocol::ProcessOutputChunk;
 pub use protocol::ProcessSignal;
 pub use protocol::ReadParams;
@@ -257,6 +264,8 @@ pub use server::DEFAULT_LISTEN_URL;
 pub use server::ExecServerListenUrlParseError;
 pub use server::RequestDispatchMode;
 pub use server::run_main;
+#[cfg(unix)]
+pub use server::run_main_with_process_spawn_provider;
 pub use server::run_main_with_telemetry;
 pub use telemetry::ExecServerTelemetry;
 

@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 //! Coordinates maintenance jobs that replace local rollout files.
 //!
 //! Rollout compression and legacy rollout migration both publish by renaming a replacement over an
@@ -27,7 +28,7 @@ pub struct RolloutMaintenanceGuard {
 impl Drop for RolloutMaintenanceGuard {
     fn drop(&mut self) {
         // Release the lock even if a child inherited the file before exec.
-        let _ = self.file.unlock();
+        let _ = infinity_file_lock::unlock(&self.file);
     }
 }
 
@@ -44,7 +45,7 @@ pub fn try_acquire_rollout_maintenance_lock(
         .truncate(false)
         .open(directory.join(ROLLOUT_MAINTENANCE_LOCK))?;
 
-    match file.try_lock() {
+    match infinity_file_lock::try_lock(&file) {
         Ok(()) => Ok(Some(RolloutMaintenanceGuard { file })),
         Err(std::fs::TryLockError::WouldBlock) => Ok(None),
         Err(std::fs::TryLockError::Error(error)) => Err(error),

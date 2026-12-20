@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 pub use auth::McpAuthStatusEntry;
 pub use auth::McpOAuthLoginConfig;
 pub use auth::McpOAuthLoginSupport;
@@ -499,6 +500,7 @@ pub fn tool_plugin_context(config: &McpConfig) -> ToolPluginContext {
 pub async fn read_mcp_resource(
     config: &McpConfig,
     auth: Option<&CodexAuth>,
+    credential_manager: &Arc<codex_login::AuthManager>,
     runtime_auth: Option<(
         codex_runtime_agent_instance::RuntimeAuthSlot,
         codex_features::RuntimeAuthMode,
@@ -539,7 +541,7 @@ pub async fn read_mcp_resource(
             codex_apps_tools_cache_key: connector_runtime_context_key(auth),
             client_mcp_extensions: ClientMcpExtensions::default(),
             auth: auth.cloned(),
-            auth_manager: None,
+            auth_manager: Some(Arc::clone(credential_manager)),
             elicitation_reviewer: None,
             elicitation_lifecycle: None,
         },
@@ -584,7 +586,8 @@ impl McpServerStatusSnapshot {
 pub async fn collect_mcp_server_status_snapshot_with_detail(
     config: &McpConfig,
     auth: Option<&CodexAuth>,
-    auth_manager: Option<&Arc<codex_login::AuthManager>>,
+    credential_manager: &Arc<codex_login::AuthManager>,
+    ema_account_manager: Option<&Arc<codex_login::AuthManager>>,
     runtime_auth: Option<(
         codex_runtime_agent_instance::RuntimeAuthSlot,
         codex_features::RuntimeAuthMode,
@@ -604,7 +607,7 @@ pub async fn collect_mcp_server_status_snapshot_with_detail(
         config.mcp_oauth_credentials_store_mode,
         config.auth_keyring_backend_kind,
         auth,
-        auth_manager,
+        ema_account_manager,
         &config.ema_state,
         &runtime_context,
     )
@@ -636,7 +639,7 @@ pub async fn collect_mcp_server_status_snapshot_with_detail(
             codex_apps_tools_cache_key: connector_runtime_context_key(auth),
             client_mcp_extensions: ClientMcpExtensions::default(),
             auth: auth.cloned(),
-            auth_manager: None,
+            auth_manager: Some(Arc::clone(credential_manager)),
             elicitation_reviewer: None,
             elicitation_lifecycle: None,
         },

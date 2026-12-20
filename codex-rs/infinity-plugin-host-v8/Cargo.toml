@@ -1,0 +1,19 @@
+[package]
+edition.workspace = true
+name = "infinity-plugin-host-v8"
+publish = false
+version = "0.1.0"
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait = "0.1.89"
+codex-code-mode-runtime = { workspace = true }
+infinity-plugin-host-api = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true, features = ["sync", "time"] }
+v8 = { workspace = true, features = ["v8_enable_sandbox"] }
+
+[dev-dependencies]
+pretty_assertions = { workspace = true }

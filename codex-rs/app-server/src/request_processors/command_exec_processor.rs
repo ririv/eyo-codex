@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 use super::*;
 use codex_core::exec_env::inject_apply_patch_env;
 use codex_core::windows_sandbox::local_binding_policy_for_sandbox;
@@ -85,11 +86,16 @@ impl CommandExecRequestProcessor {
     }
 
     fn require_local_environment(&self) -> Result<(), JSONRPCErrorError> {
-        self.environment_manager
+        let environment = self
+            .environment_manager
             .try_local_environment()
-            .is_some()
-            .then_some(())
-            .ok_or_else(|| internal_error("local environment is not configured"))
+            .ok_or_else(|| internal_error("local environment is not configured"))?;
+        if !environment.supports_process_execution() {
+            return Err(invalid_request(
+                "the local environment does not support starting processes",
+            ));
+        }
+        Ok(())
     }
 
     async fn exec_one_off_command(

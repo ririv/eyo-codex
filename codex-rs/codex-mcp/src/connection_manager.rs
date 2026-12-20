@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 //! Aggregates MCP server connections for Codex.
 //!
 //! [`McpConnectionSet`] is the private connection set behind
@@ -46,6 +47,7 @@ use crate::connection_pool::ConnectionKey;
 use crate::connection_pool::ConnectionSharing;
 use crate::elicitation::ElicitationRequestManager;
 use crate::elicitation::ElicitationRequestRouter;
+use crate::elicitation::ReloadElicitationRoute;
 use crate::event_stream::EventStreamConnectionSettings;
 use crate::mcp::CODEX_APPS_MCP_SERVER_NAME;
 use crate::mcp::ToolPluginContext;
@@ -104,6 +106,7 @@ pub(crate) struct McpServerConnection {
     identity: Option<McpServerConnectionIdentity>,
     startup_retries: u32,
     client: AsyncManagedClient,
+    reload_route: ReloadElicitationRoute,
     legacy_fallback: Option<Arc<OnceLock<Arc<Self>>>>,
     // Startup-only budget; changing it must not replace a ready connection.
     startup_timeout: Duration,
@@ -391,7 +394,14 @@ impl McpServerView {
 
 pub(crate) struct PreviousMcpConnections<'a> {
     pub(crate) connections: &'a McpConnectionSet,
-    pub(crate) same_owner: bool,
+    pub(crate) origin: PreviousMcpOrigin,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PreviousMcpOrigin {
+    SameOwner,
+    DifferentOwner,
+    Reload,
 }
 
 /// A published view over a set of running MCP server connections.
@@ -452,7 +462,9 @@ impl McpConnectionSet {
         input: McpRuntimeInput,
         elicitation_router: ElicitationRequestRouter,
     ) -> Self {
-        let same_owner = previous.as_ref().is_some_and(|state| state.same_owner);
+        let origin = previous.as_ref().map(|state| state.origin);
+        let same_owner = origin == Some(PreviousMcpOrigin::SameOwner);
+        let reloading = origin == Some(PreviousMcpOrigin::Reload);
         let previous = previous.map(|state| state.connections);
         let trusted_access = TrustedAccessContext::from_runtime(&input);
         let McpRuntimeInput {
@@ -527,29 +539,24 @@ impl McpConnectionSet {
             });
         let reusable_previous = previous.filter(|_| elicitation_previous.is_some());
         let elicitation_requests = if let Some(previous) = elicitation_previous {
-            previous.elicitation_requests.clone()
+            let requests = previous.elicitation_requests.clone();
+            if reloading {
+                requests.with_router(elicitation_router.clone())
+            } else {
+                requests
+            }
         } else {
             ElicitationRequestManager::new(
                 Arc::clone(&config),
                 elicitation_reviewer,
                 elicitation_lifecycle,
-                elicitation_router,
+                elicitation_router.clone(),
             )
         };
         let tool_plugin_context = Arc::new(tool_plugin_context);
         let optional_startup_deadline = Arc::new(OnceLock::new());
         let startup_submit_id = submit_id;
-        let static_chatgpt_auth_provider = auth
-            .filter(|auth| auth.uses_codex_backend())
-            .map(codex_model_provider::auth_provider_from_auth);
-        let codex_apps_auth_provider = auth_manager.as_ref().and_then(|auth_manager| {
-            auth.filter(|auth| auth.uses_codex_backend()).map(|auth| {
-                codex_model_provider::auth_provider_from_auth_manager(
-                    Arc::clone(auth_manager),
-                    auth,
-                )
-            })
-        });
+        let chatgpt_credentials = crate::auth::chatgpt_credentials(auth, auth_manager.as_ref());
         for (server_key, server) in mcp_servers
             .into_iter()
             .filter(|(_, server)| server.enabled())
@@ -725,17 +732,6 @@ impl McpConnectionSet {
                 }
                 Some(context)
             };
-            // The reserved Codex Apps registration follows the shared
-            // AuthManager across refreshes. In the hosted-plugin path, this
-            // is the ChatGPT /ps/mcp connection. User-configured MCP
-            // registrations keep their existing configured auth path.
-            let chatgpt_auth_provider = if server_name == CODEX_APPS_MCP_SERVER_NAME {
-                codex_apps_auth_provider
-                    .clone()
-                    .or_else(|| static_chatgpt_auth_provider.clone())
-            } else {
-                static_chatgpt_auth_provider.clone()
-            };
             let runtime_auth_provider = if let Some(provider) = server.request_auth_provider() {
                 Some(crate::auth::McpAuthProvider::Credentials(Arc::new(
                     provider.clone(),
@@ -744,14 +740,14 @@ impl McpConnectionSet {
                 // The configured bearer token supplies auth for this connection.
                 None
             } else {
-                chatgpt_auth_provider_for_server(&server, chatgpt_auth_provider).map(|provider| {
-                    match (openai_runtime, auth) {
+                chatgpt_auth_provider_for_server(&server, chatgpt_credentials.clone()).map(
+                    |provider| match (openai_runtime, auth) {
                         (Some(runtime), Some(auth)) => {
                             crate::auth::McpAuthProvider::runtime(runtime.clone(), auth.clone())
                         }
                         _ => crate::auth::McpAuthProvider::Credentials(provider),
-                    }
-                })
+                    },
+                )
             };
             let discover_local_stdio = config.client.discover_local_stdio
                 && server.can_discover_local_stdio(&server_name, runtime_auth_provider.as_ref());
@@ -938,6 +934,13 @@ impl McpConnectionSet {
                     reusable_previous.and_then(|previous| previous.servers.get(&server_key))
                 && previous_view.refresh_tool_list == config.client.mcp_tool_list_changed
                 && (same_owner || !previous_view.connection.may_use_legacy_fallback())
+                && (!reloading
+                    || (connection_identity.reload_credentials_known()
+                        && reusable_previous
+                            .and_then(|previous| previous.config.as_ref())
+                            .and_then(|old| old.permission_source_for_server(&server_key))
+                            .zip(config.permission_source_for_server(&server_key))
+                            .is_some_and(|(old, new)| old == new)))
             {
                 let connection = Arc::clone(&previous_view.connection);
                 // A failed pool acquisition can leave this chat on its private helper.
@@ -981,6 +984,11 @@ impl McpConnectionSet {
                             })
                         }))
                 {
+                    if reloading {
+                        connection
+                            .reload_route
+                            .attach(elicitation_router.clone(), tx_event.clone());
+                    }
                     let pending_client =
                         reusable_pending_startup.then(|| connection.client.clone());
                     servers.insert(
@@ -1090,6 +1098,8 @@ impl McpConnectionSet {
                 };
             let codex_apps_tools_cache_context = apps_cache_context();
             let initial_measurement = Arc::new(OnceLock::new());
+            let connection_elicitations = elicitation_requests.for_connection();
+            let reload_route = connection_elicitations.route.clone();
             let mut async_managed_client = AsyncManagedClient::new(
                 connection_auth,
                 server_key.clone(),
@@ -1101,7 +1111,7 @@ impl McpConnectionSet {
                 oauth_refresh_mode,
                 cancel_token.clone(),
                 tx_event.clone(),
-                elicitation_requests.clone(),
+                connection_elicitations,
                 codex_apps_tools_cache_context,
                 tool_catalog_cache_context,
                 runtime_context.clone(),
@@ -1145,6 +1155,7 @@ impl McpConnectionSet {
                         startup_retries,
                         identity: Some(connection_identity),
                         client: async_managed_client.clone(),
+                        reload_route,
                         legacy_fallback,
                         startup_timeout,
                         startup_trigger,
@@ -1491,21 +1502,62 @@ impl McpConnectionSet {
 
     /// Release this manager's clients, terminating shared stdio servers after their final release.
     pub async fn shutdown(&self) {
+        self.shutdown_except(None).await;
+    }
+
+    /// 提取已建立、可在同一会话内重新绑定的连接；重载期间不接受新的交互请求。
+    pub(crate) fn connections_for_reload(&self) -> Self {
+        let servers = self
+            .servers
+            .iter()
+            .filter_map(|(key, view)| {
+                let connection = &view.connection;
+                if key.name() == CODEX_APPS_MCP_SERVER_NAME
+                    || connection.client.ema_auth.is_some()
+                    || connection.may_use_legacy_fallback()
+                    || connection.client.ready_transport().is_none()
+                    || !connection
+                        .identity
+                        .as_ref()
+                        .is_some_and(McpServerConnectionIdentity::reload_credentials_known)
+                {
+                    return None;
+                }
+                connection.reload_route.detach();
+                Some((key.clone(), view.clone()))
+            })
+            .collect();
+        Self {
+            servers,
+            config: self.config.clone(),
+            elicitation_requests: self.elicitation_requests.clone(),
+            ..Self::empty(self.prefix_mcp_tool_names)
+        }
+    }
+
+    pub(crate) async fn shutdown_except(&self, retained: Option<&Self>) {
         let connections = self
             .servers
-            .values()
-            .map(|view| Arc::clone(&view.connection))
+            .iter()
+            .filter(|(key, _)| {
+                !retained.is_some_and(|retained| self.shares_server_connection(retained, key))
+            })
+            .map(|(_, view)| Arc::clone(&view.connection))
             .collect::<Vec<_>>();
         Self::shutdown_connections(connections).await;
     }
 
-    /// Releases pool leases retained by older bindings.
-    pub(crate) async fn shutdown_shared_connections(&self) {
+    /// Releases pool leases retained by older bindings, except those being handed off.
+    pub(crate) async fn shutdown_shared_except(&self, retained: Option<&Self>) {
         let connections = self
             .servers
-            .values()
-            .filter(|view| view.connection.client.connection_slot.is_some())
-            .map(|view| Arc::clone(&view.connection))
+            .iter()
+            .filter(|(key, view)| {
+                view.connection.client.connection_slot.is_some()
+                    && !retained
+                        .is_some_and(|retained| self.shares_server_connection(retained, key))
+            })
+            .map(|(_, view)| Arc::clone(&view.connection))
             .collect();
         Self::shutdown_connections(connections).await;
     }

@@ -1,3 +1,4 @@
+# ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 [package]
 edition.workspace = true
 license.workspace = true
@@ -107,6 +108,8 @@ hyper-util = { workspace = true }
 iana-time-zone = { workspace = true }
 image = { workspace = true, features = ["jpeg", "png", "webp"] }
 indexmap = { workspace = true }
+infinity-exec-hooks = { workspace = true }
+infinity-model-provider = { workspace = true }
 libc = { workspace = true }
 once_cell = { workspace = true }
 rand = { workspace = true }

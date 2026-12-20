@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 //! Persist Codex session rollouts (.jsonl) so sessions can be replayed or inspected later.
 
 use std::collections::HashSet;
@@ -1006,7 +1007,7 @@ impl RolloutRecorder {
                         _writer_lock: writer_lock,
                         ..Default::default()
                     }),
-                    writer: Some(JsonlWriter { file }),
+                    writer: Some(JsonlWriter::new(file, &path)),
                     deferred_creation: false,
                     pending_items: Vec::new(),
                     realtime_sync_pending: false,
@@ -1142,7 +1143,8 @@ impl RolloutRecorder {
         path: &Path,
     ) -> std::io::Result<(Vec<RolloutItem>, Option<ThreadId>, usize)> {
         trace!("Resuming rollout from {path:?}");
-        compression::read_rollout_lines(path, |reader| {
+        let storage_paths = codex_state::storage_paths::storage_path_policy(path);
+        compression::read_rollout_lines(path, move |reader| {
             let mut items: Vec<RolloutItem> = Vec::new();
             let mut thread_id: Option<ThreadId> = None;
             let mut parse_errors = 0usize;
@@ -1172,6 +1174,9 @@ impl RolloutRecorder {
                     reject_unknown_thread_history_mode(&value)?;
                 }
 
+                if let Some(policy) = storage_paths.as_deref() {
+                    crate::stored_paths::decode_paths(&mut value, policy);
+                }
                 let rollout_line = match crate::decode_rollout_line(value) {
                     Ok(rollout_line) => rollout_line,
                     Err(e) => {
@@ -1905,9 +1910,10 @@ impl RolloutWriterState {
             self.directories_to_sync = rollout_directories_to_sync(&self.rollout_path)?;
         }
         let file = open_log_file(self.rollout_path.as_path())?;
-        self.writer = Some(JsonlWriter {
-            file: tokio::fs::File::from_std(file),
-        });
+        self.writer = Some(JsonlWriter::new(
+            tokio::fs::File::from_std(file),
+            &self.rollout_path,
+        ));
         self.deferred_creation = false;
         Ok(())
     }
@@ -2065,7 +2071,7 @@ pub async fn append_rollout_item_to_path(
     let (_rollout_path, file, ordinal_state) =
         open_rollout_for_append(rollout_path, /*writer_lock*/ None).await?;
     let ordinal = ordinal_state.current()?;
-    let mut writer = JsonlWriter { file };
+    let mut writer = JsonlWriter::new(file, rollout_path);
     writer.write_rollout_item(item, ordinal).await
 }
 
@@ -2112,6 +2118,7 @@ fn ensure_rollout_is_newline_terminated(file: &mut File) -> std::io::Result<()> 
 
 struct JsonlWriter {
     file: tokio::fs::File,
+    storage_paths: Option<std::sync::Arc<dyn codex_state::storage_paths::StoragePathPolicy>>,
 }
 
 #[derive(serde::Serialize)]
@@ -2124,6 +2131,13 @@ struct RolloutLineRef<'a> {
 }
 
 impl JsonlWriter {
+    fn new(file: tokio::fs::File, path: &Path) -> Self {
+        Self {
+            file,
+            storage_paths: codex_state::storage_paths::storage_path_policy(path),
+        }
+    }
+
     async fn write_rollout_item(
         &mut self,
         rollout_item: &RolloutItem,
@@ -2141,7 +2155,13 @@ impl JsonlWriter {
             ordinal,
             item: rollout_item,
         };
-        self.write_line(&line).await
+        if let Some(policy) = self.storage_paths.as_deref() {
+            let mut value = serde_json::to_value(&line)?;
+            crate::stored_paths::encode_paths(&mut value, policy);
+            self.write_line(&value).await
+        } else {
+            self.write_line(&line).await
+        }
     }
     async fn write_line(&mut self, item: &impl serde::Serialize) -> std::io::Result<()> {
         let mut json = serde_json::to_string(item)?;

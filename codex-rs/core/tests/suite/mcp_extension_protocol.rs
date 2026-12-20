@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 //! Verifies protocol selection, request auth, and metadata for extension-contributed MCP servers.
 
 use std::collections::HashMap;
@@ -1424,6 +1425,7 @@ async fn mcp_request_auth_stays_dropped_after_transport_rebuilds() -> anyhow::Re
     let resource = codex_mcp::read_mcp_resource(
         &config,
         /*auth*/ None,
+        &manager.auth_manager(),
         /*runtime_auth*/ None,
         context,
         manager.codex_apps_tools_cache(),
@@ -1850,6 +1852,7 @@ async fn mcp_status_list_rediscovers_tools_for_the_current_request_auth_owner() 
         codex_mcp::collect_mcp_server_status_snapshot_with_detail(
             &status_config,
             auth.as_ref(),
+            &manager.auth_manager(),
             Some(&auth_manager),
             /*runtime_auth*/ None,
             context,

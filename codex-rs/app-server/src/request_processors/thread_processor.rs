@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 #[path = "daemon_continuation.rs"]
 mod daemon_continuation;
 
@@ -153,6 +154,7 @@ struct ResumeRetryState<'a> {
     prepared_config: Option<PreparedResumeConfig>,
     force_exclusive: bool,
     held_permit: Option<ResumePermit<'a>>,
+    mcp_reload: Option<codex_core::ThreadMcpReload>,
 }
 
 impl<'a> ResumeRetryState<'a> {
@@ -691,7 +693,32 @@ impl ThreadRequestProcessor {
         app_server_client_version: Option<String>,
         client_mcp_extensions: ClientMcpExtensions,
     ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
-        let mut retry = ResumeRetryState::default();
+        self.thread_resume_with_provider_policy(
+            target,
+            params,
+            app_server_client_name,
+            app_server_client_version,
+            client_mcp_extensions,
+            crate::config_manager::ResumeProviderPolicy::Persisted,
+            None,
+        )
+        .await
+    }
+
+    pub(crate) async fn thread_resume_with_provider_policy(
+        &self,
+        target: ThreadResumeTarget,
+        params: ThreadResumeParams,
+        app_server_client_name: Option<String>,
+        app_server_client_version: Option<String>,
+        client_mcp_extensions: ClientMcpExtensions,
+        provider_policy: crate::config_manager::ResumeProviderPolicy,
+        mcp_reload: Option<codex_core::ThreadMcpReload>,
+    ) -> Result<Option<ClientResponsePayload>, JSONRPCErrorError> {
+        let mut retry = ResumeRetryState {
+            mcp_reload,
+            ..ResumeRetryState::default()
+        };
         // Keep the resume future off the request handler's stack.
         while Box::pin(self.thread_resume_inner(
             &target,
@@ -700,6 +727,7 @@ impl ThreadRequestProcessor {
             app_server_client_version.clone(),
             client_mcp_extensions.clone(),
             &mut retry,
+            provider_policy,
         ))
         .await?
         .is_continue()
@@ -1339,20 +1367,72 @@ impl ThreadRequestProcessor {
         self.prepare_thread_for_removal(thread_id, "archive").await
     }
 
-    pub(super) async fn prepare_thread_for_removal(
+    pub(crate) async fn prepare_thread_for_removal(
         &self,
         thread_id: ThreadId,
         operation: &str,
     ) -> Result<(), JSONRPCErrorError> {
+        self.prepare_thread_teardown(
+            thread_id,
+            operation,
+            crate::host_hooks::ThreadReloadMcpPolicy::Reconnect,
+        )
+        .await
+        .map(|_| ())
+    }
+
+    pub(crate) async fn prepare_thread_for_reload(
+        &self,
+        thread_id: ThreadId,
+        mcp: crate::host_hooks::ThreadReloadMcpPolicy,
+    ) -> Result<Option<codex_core::ThreadMcpReload>, JSONRPCErrorError> {
+        self.prepare_thread_teardown(thread_id, "unload", mcp).await
+    }
+
+    async fn prepare_thread_teardown(
+        &self,
+        thread_id: ThreadId,
+        operation: &str,
+        mcp: crate::host_hooks::ThreadReloadMcpPolicy,
+    ) -> Result<Option<codex_core::ThreadMcpReload>, JSONRPCErrorError> {
+        use crate::host_hooks::ThreadReloadMcpPolicy::{PreserveUnchanged, Reconnect};
+
         let removed_conversation = self
             .thread_manager
             .remove_thread_for_client(&thread_id)
             .await
             .map_err(|err| core_thread_write_error(operation, err))?;
+        let mut result = Ok(None);
         if let Some(conversation) = removed_conversation {
             info!("thread {thread_id} was active; shutting down");
+            let mut handoff = match mcp {
+                Reconnect => None,
+                PreserveUnchanged => match conversation.prepare_mcp_reload() {
+                    Ok(handoff) => Some(handoff),
+                    Err(err) => {
+                        result = Err(core_thread_write_error(operation, err));
+                        None
+                    }
+                },
+            };
             match wait_for_thread_shutdown(&conversation).await {
-                ThreadShutdownResult::Complete => {}
+                ThreadShutdownResult::Complete => {
+                    result = result.and_then(|_| match handoff.as_mut() {
+                        Some(receiver) => receiver.try_recv().map_err(|error| {
+                            internal_error(format!(
+                                "thread {thread_id} did not return an MCP handoff: {error}"
+                            ))
+                        }),
+                        None => Ok(None),
+                    });
+                }
+                ThreadShutdownResult::SubmitFailed | ThreadShutdownResult::TimedOut
+                    if mcp == PreserveUnchanged =>
+                {
+                    result = Err(internal_error(format!(
+                        "thread {thread_id} did not shut down for MCP handoff"
+                    )));
+                }
                 ThreadShutdownResult::SubmitFailed => {
                     error!(
                         "failed to submit Shutdown to thread {thread_id}; proceeding with {operation}"
@@ -1364,7 +1444,7 @@ impl ThreadRequestProcessor {
             }
         }
         self.finalize_thread_teardown(thread_id).await;
-        Ok(())
+        result
     }
 
     fn listener_task_context(&self) -> ListenerTaskContext {
@@ -4229,6 +4309,7 @@ impl ThreadRequestProcessor {
         app_server_client_version: Option<String>,
         client_mcp_extensions: ClientMcpExtensions,
         retry: &mut ResumeRetryState<'a>,
+        provider_policy: crate::config_manager::ResumeProviderPolicy,
     ) -> Result<ControlFlow<()>, JSONRPCErrorError> {
         if let Ok(thread_id) = ThreadId::from_string(&params.thread_id)
             && self
@@ -4635,6 +4716,7 @@ impl ThreadRequestProcessor {
                         request_overrides,
                         typesafe_overrides,
                         history_cwd,
+                        provider_policy,
                     )
                     .await
                     .map_err(|err| config_load_error(&err))?;
@@ -4669,21 +4751,26 @@ impl ThreadRequestProcessor {
         }
         let response_history = thread_history.clone();
 
-        match self
-            .thread_manager
-            .start_thread(StartThreadOptions {
-                initial_history: thread_history,
-                parent_trace: match target {
-                    ThreadResumeTarget::Client(request_id) => {
-                        self.request_trace_context(request_id).await
-                    }
-                    ThreadResumeTarget::DaemonRecovery(_) => None,
-                },
-                client_mcp_extensions,
-                ..StartThreadOptions::new(config)
-            })
-            .await
-        {
+        let options = StartThreadOptions {
+            initial_history: thread_history,
+            parent_trace: match target {
+                ThreadResumeTarget::Client(request_id) => {
+                    self.request_trace_context(request_id).await
+                }
+                ThreadResumeTarget::DaemonRecovery(_) => None,
+            },
+            client_mcp_extensions,
+            ..StartThreadOptions::new(config)
+        };
+        let started = match retry.mcp_reload.take() {
+            Some(handoff) => {
+                self.thread_manager
+                    .start_thread_after_mcp_reload(options, handoff)
+                    .await
+            }
+            None => self.thread_manager.start_thread(options).await,
+        };
+        match started {
             Ok(NewThread {
                 thread_id,
                 thread: codex_thread,

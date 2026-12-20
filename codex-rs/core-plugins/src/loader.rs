@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 use crate::PluginGitMode;
 use crate::app_mcp_routing::apply_app_mcp_routing_policy;
 use crate::app_mcp_routing::apps_route_available;
@@ -1854,6 +1855,20 @@ pub(crate) fn materialize_marketplace_plugin_source_with_mode(
     }
 }
 
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn clone_git_plugin_source(
+    _codex_home: &Path,
+    url: &str,
+    ref_name: Option<&str>,
+    sha: Option<&str>,
+    sparse_checkout_path: Option<&str>,
+    destination: &Path,
+    _mode: PluginGitMode,
+) -> Result<(), String> {
+    infinity_plugin_git::clone_plugin(url, ref_name, sha, sparse_checkout_path, destination)
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn clone_git_plugin_source(
     codex_home: &Path,
     url: &str,
@@ -1914,10 +1929,12 @@ fn clone_git_plugin_source(
     Ok(())
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn run_git(args: &[&str], cwd: Option<&Path>, mode: PluginGitMode) -> Result<(), String> {
     run_git_output(args, cwd, mode).map(drop)
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn run_git_output(
     args: &[&str],
     cwd: Option<&Path>,

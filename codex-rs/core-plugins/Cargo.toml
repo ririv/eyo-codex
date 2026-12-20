@@ -1,3 +1,4 @@
+# ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 [package]
 edition.workspace = true
 license.workspace = true
@@ -61,6 +62,9 @@ tracing = { workspace = true }
 url = { workspace = true }
 uuid = { workspace = true, features = ["v4"] }
 zip = { workspace = true }
+
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+infinity-plugin-git = { workspace = true }
 
 [dev-dependencies]
 base64 = { workspace = true }

@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::fmt;
@@ -1169,11 +1170,12 @@ impl ThreadEnvironments {
             }
         } else {
             executor_platform_os = Some(std::env::consts::OS.to_string());
+            let supports_process_execution = environment.supports_process_execution();
             (
-                Some(local_shell),
+                supports_process_execution.then_some(local_shell),
                 PathUri::from_host_native_path("~").ok(),
                 Some(EnvironmentInfo::local_temporary_directories()),
-                cfg!(unix),
+                cfg!(unix) && supports_process_execution,
             )
         };
         let shell_snapshot_builder = shell_snapshot.clone();
@@ -1483,6 +1485,21 @@ impl TurnEnvironmentSnapshot {
             };
             Some(environment)
         })
+    }
+
+    /// 判断是否所有选中的环境都明确不支持启动进程。
+    pub(crate) fn only_process_free_environments(&self) -> bool {
+        !self.environments.is_empty()
+            && self.environments.iter().all(|state| match state {
+                TurnEnvironmentState::Ready(environment) => {
+                    !environment.environment().supports_process_execution()
+                }
+                TurnEnvironmentState::Starting(environment) => !environment
+                    .attachment
+                    .environment
+                    .supports_process_execution(),
+                TurnEnvironmentState::Failed { .. } => false,
+            })
     }
 
     pub(crate) fn starting(&self) -> impl Iterator<Item = &StartingTurnEnvironment> {

@@ -1,3 +1,4 @@
+# ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 [package]
 name = "codex-login"
 version.workspace = true
@@ -8,6 +9,7 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+infinity-file-lock = { workspace = true }
 codex-utils-process = { workspace = true }
 anyhow = { workspace = true }
 base64 = { workspace = true }

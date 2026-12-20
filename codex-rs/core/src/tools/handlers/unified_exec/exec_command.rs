@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 use std::sync::Arc;
 
 use crate::function_tool::FunctionCallError;
@@ -30,6 +31,7 @@ use crate::unified_exec::UnifiedExecProcessManager;
 use crate::unified_exec::generate_chunk_id;
 use crate::unified_exec::output::CapturedStream;
 use codex_code_mode::CodeModeToolResult;
+use codex_exec_server::EmbeddedExecutionProfile;
 use codex_features::Feature;
 use codex_otel::EXEC_COMMAND_INITIAL_OUTPUT_COLLECTION_COUNT_METRIC;
 use codex_otel::EXEC_COMMAND_INITIAL_OUTPUT_COLLECTION_TOTAL_METRIC;
@@ -48,6 +50,7 @@ use super::super::shell_spec::ShellToolContext;
 use super::super::shell_spec::create_exec_command_tool;
 use super::ExecCommandArgs;
 use super::ExecCommandWorkdirArgs;
+use super::embedded;
 use super::post_unified_exec_tool_use_payload;
 use super::preparation::ExecCommandLifetime;
 use super::preparation::ParsedExecCommand;
@@ -66,7 +69,15 @@ pub(crate) struct ExecCommandHandlerOptions {
 
 pub struct ExecCommandHandler {
     options: ExecCommandHandlerOptions,
-    lifetime: ExecCommandLifetime,
+    execution: Execution,
+}
+
+enum Execution {
+    Process(ExecCommandLifetime),
+    Embedded {
+        supports_parallel: bool,
+        execution_profiles: Vec<EmbeddedExecutionProfile>,
+    },
 }
 
 struct InterceptedApplyPatchOutput {
@@ -115,7 +126,7 @@ impl ToolOutput for InterceptedApplyPatchOutput {
 impl Default for ExecCommandHandler {
     fn default() -> Self {
         Self {
-            lifetime: ExecCommandLifetime::Interactive,
+            execution: Execution::Process(ExecCommandLifetime::Interactive),
             options: ExecCommandHandlerOptions {
                 allow_tty: true,
                 include_windows_shell_guidance: cfg!(windows),
@@ -131,22 +142,41 @@ impl ExecCommandHandler {
     pub(crate) fn new(options: ExecCommandHandlerOptions) -> Self {
         Self {
             options,
-            lifetime: ExecCommandLifetime::Interactive,
+            execution: Execution::Process(ExecCommandLifetime::Interactive),
         }
     }
 
     pub(crate) fn one_shot(options: ExecCommandHandlerOptions) -> Self {
         Self {
             options,
-            lifetime: ExecCommandLifetime::OneShot,
+            execution: Execution::Process(ExecCommandLifetime::OneShot),
+        }
+    }
+
+    pub(crate) fn embedded(
+        options: ExecCommandHandlerOptions,
+        supports_parallel: bool,
+        execution_profiles: Vec<EmbeddedExecutionProfile>,
+    ) -> Self {
+        Self {
+            options,
+            execution: Execution::Embedded {
+                supports_parallel,
+                execution_profiles,
+            },
         }
     }
 
     fn spec_for(&self, context: ShellToolContext) -> ToolSpec {
         let spec = create_exec_command_tool(self.options, context);
-        let mut spec = match self.lifetime {
-            ExecCommandLifetime::Interactive => spec,
-            ExecCommandLifetime::OneShot => one_shot_exec_command_spec(spec),
+        let mut spec = match &self.execution {
+            Execution::Process(ExecCommandLifetime::Interactive) => spec,
+            Execution::Process(ExecCommandLifetime::OneShot) => one_shot_exec_command_spec(spec),
+            Execution::Embedded {
+                execution_profiles, ..
+            } => {
+                return embedded::spec(one_shot_exec_command_spec(spec), execution_profiles);
+            }
         };
         if !self.options.allow_tty
             && let ToolSpec::Function(spec) = &mut spec
@@ -170,7 +200,12 @@ impl ToolExecutor<ToolInvocation> for ExecCommandHandler {
     }
 
     fn supports_parallel_tool_calls(&self) -> bool {
-        true
+        match &self.execution {
+            Execution::Process(_) => true,
+            Execution::Embedded {
+                supports_parallel, ..
+            } => *supports_parallel,
+        }
     }
 
     fn handle(&self, invocation: ToolInvocation) -> codex_tools::ToolExecutorFuture<'_> {
@@ -212,6 +247,15 @@ impl ExecCommandHandler {
             call_id.to_string(),
         );
         let turn_environment = selected_executor(&environments, &step_context.environments)?;
+        let backend = turn_environment.environment().get_exec_backend();
+        if let Some(runner) = backend.embedded_command_runner() {
+            return embedded::run(runner, &arguments, turn_environment, &context, &tracker).await;
+        }
+        let Execution::Process(lifetime) = &self.execution else {
+            return Err(FunctionCallError::RespondToModel(
+                "本机命令执行器已不可用。".into(),
+            ));
+        };
         let parsed =
             ParsedExecCommand::parse(&arguments, &session, &step_context, turn_environment)?;
         maybe_emit_implicit_skill_invocation(
@@ -223,7 +267,7 @@ impl ExecCommandHandler {
             &turn_environment.selection.environment_id,
         )
         .await;
-        let prepared = parsed.prepare(self.lifetime)?;
+        let prepared = parsed.prepare(*lifetime)?;
         let max_output_tokens = prepared.max_output_tokens;
         let fs = prepared.turn_environment.environment().get_filesystem();
         let aborted = || {

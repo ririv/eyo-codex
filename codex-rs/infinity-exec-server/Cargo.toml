@@ -1,0 +1,20 @@
+[package]
+edition.workspace = true
+name = "infinity-exec-server"
+publish = false
+version = "0.1.0"
+
+[lints]
+workspace = true
+
+[dependencies]
+infinity-exec-hooks = { workspace = true }
+codex-exec-server = { workspace = true }
+codex-http-client = { workspace = true }
+openssl = { version = "0.10", features = ["vendored"] }
+rustix = { workspace = true, features = ["net", "fs"] }
+tokio = { workspace = true, features = ["rt-multi-thread"] }
+
+[dev-dependencies]
+codex-protocol = { path = "../protocol" }
+tempfile = { workspace = true }

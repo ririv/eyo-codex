@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 //! Filesystem helpers for safely publishing migrated rollouts.
 //!
 //! This module owns temporary rollout paths, durable `.pending` journals, compressed rollout
@@ -177,7 +178,8 @@ pub(super) async fn rewrite_subagent_history_boundary(
         .read_until(b'\n', &mut head_bytes)
         .await
         .map_err(migration_error)?;
-    let mut head = codex_rollout::parse_rollout_line_bytes(&head_bytes).map_err(migration_error)?;
+    let mut head = codex_rollout::parse_rollout_line_bytes_at(staged_path, &head_bytes)
+        .map_err(migration_error)?;
     let RolloutItem::SessionMeta(session_meta) = &mut head.item else {
         return Err(migration_error(
             "staged rollout head is not session metadata",
@@ -199,9 +201,8 @@ pub(super) async fn rewrite_subagent_history_boundary(
     let mut rewritten = BufWriter::new(rewritten);
     rewritten
         .write_all(
-            serde_json::to_string(&head)
-                .map_err(migration_error)?
-                .as_bytes(),
+            &codex_rollout::serialize_rollout_line_at(staged_path, &head)
+                .map_err(migration_error)?,
         )
         .await
         .map_err(migration_error)?;

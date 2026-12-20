@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 use crate::manifest::LoadedPluginManifest;
 use crate::manifest::ManifestCache;
 use crate::manifest::PluginManifestFormat;
@@ -458,7 +459,7 @@ pub(crate) fn list_marketplace_manifests<T>(
     (marketplaces, errors)
 }
 
-fn discover_marketplace_paths_from_roots(
+pub(crate) fn discover_marketplace_paths_from_roots(
     additional_roots: &[AbsolutePathBuf],
     home_dir: Option<&Path>,
 ) -> Vec<AbsolutePathBuf> {
@@ -497,7 +498,7 @@ fn discover_marketplace_paths_from_roots(
     paths
 }
 
-fn load_raw_marketplace_manifest(
+pub(crate) fn load_raw_marketplace_manifest(
     path: &AbsolutePathBuf,
 ) -> Result<RawMarketplaceManifest, MarketplaceError> {
     let contents = fs::read_to_string(path.as_path()).map_err(|err| {

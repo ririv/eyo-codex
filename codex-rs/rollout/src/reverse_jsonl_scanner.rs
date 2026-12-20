@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 use std::io;
 use std::io::Read;
 use std::io::Seek;
@@ -133,8 +134,22 @@ where
 
     /// Scans the next rollout record through the canonical persisted JSON decoder.
     pub fn scan_next_rollout_line(&mut self) -> io::Result<Option<ScanOutcome<RolloutLine>>> {
+        self.scan_rollout_with(crate::decode_rollout_line)
+    }
+
+    pub fn scan_next_rollout_line_at(
+        &mut self,
+        path: &std::path::Path,
+    ) -> io::Result<Option<ScanOutcome<RolloutLine>>> {
+        self.scan_rollout_with(|value| crate::decode_rollout_line_at(path, value))
+    }
+
+    fn scan_rollout_with(
+        &mut self,
+        decode: impl FnOnce(Value) -> serde_json::Result<RolloutLine>,
+    ) -> io::Result<Option<ScanOutcome<RolloutLine>>> {
         Ok(self.scan_next::<Value>()?.map(|outcome| match outcome {
-            ScanOutcome::Parsed(value) => match crate::decode_rollout_line(value) {
+            ScanOutcome::Parsed(value) => match decode(value) {
                 Ok(line) => ScanOutcome::Parsed(line),
                 Err(error) => ScanOutcome::Rejected(error),
             },

@@ -1,7 +1,10 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 use std::time::Duration;
 
 use crate::process_telemetry::ProcessTelemetry;
 use codex_exec_server_protocol::JSONRPCErrorError;
+#[cfg(unix)]
+use std::sync::Arc;
 
 use crate::ExecServerRuntimeOptions;
 use crate::local_process::LocalProcess;
@@ -29,9 +32,19 @@ impl ProcessHandler {
         telemetry: ExecServerTelemetry,
         runtime_paths: ExecServerRuntimeOptions,
         output_retention: Duration,
+        #[cfg(unix)] spawn_provider: Option<
+            Arc<dyn infinity_exec_hooks::server::ProcessSpawnProvider>,
+        >,
     ) -> Self {
         Self {
-            process: LocalProcess::new(notifications, telemetry, runtime_paths, output_retention),
+            process: LocalProcess::new(
+                notifications,
+                telemetry,
+                runtime_paths,
+                output_retention,
+                #[cfg(unix)]
+                spawn_provider,
+            ),
         }
     }
 

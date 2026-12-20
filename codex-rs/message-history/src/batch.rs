@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 use std::collections::VecDeque;
 use std::fs::File;
 use std::fs::OpenOptions;
@@ -121,7 +122,7 @@ pub fn lookup_batch(
     }
 
     for _ in 0..MAX_RETRIES {
-        match file.try_lock_shared() {
+        match infinity_file_lock::try_lock_shared(&file) {
             Ok(()) => return scan_batch(&mut file, cursor, config),
             Err(std::fs::TryLockError::WouldBlock) => std::thread::sleep(RETRY_SLEEP),
             Err(error) => return Err(error.into()),

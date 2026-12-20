@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 use crate::config_manager::ConfigManager;
 use std::path::Path;
 use std::path::PathBuf;
@@ -361,9 +362,9 @@ pub(super) fn queue_error(error: QueueServiceError) -> JSONRPCErrorError {
         QueueServiceError::InputTooLarge { actual_chars } => {
             TurnRequestProcessor::input_too_large_error(actual_chars)
         }
-        error @ (QueueServiceError::InvalidInput | QueueServiceError::InvalidAttachment(_)) => {
-            invalid_request(error.to_string())
-        }
+        error @ (QueueServiceError::InvalidInput
+        | QueueServiceError::InvalidAttachment(_)
+        | QueueServiceError::HostBlocked) => invalid_request(error.to_string()),
         QueueServiceError::Storage(ThreadStoreError::InvalidRequest { message }) => {
             invalid_request(message)
         }

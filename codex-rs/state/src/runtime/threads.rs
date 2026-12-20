@@ -1,7 +1,10 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 use super::*;
 use crate::SortDirection;
 use crate::sqlite::SqlitePoolWriteExt;
 use crate::sqlite::SqliteWriteQueryExt;
+use crate::storage_paths::StoragePathPolicy;
+use crate::storage_paths::StoredPathKind::{Rollout, WorkingDirectory};
 use codex_protocol::SanitizedGitUrl;
 use codex_protocol::protocol::SessionSource;
 use std::sync::atomic::AtomicI64;
@@ -67,8 +70,7 @@ WHERE threads.id = ?
         .bind(id.to_string())
         .fetch_optional(self.pool.as_ref())
         .await?;
-        row.map(|row| ThreadRow::try_from_row(&row).and_then(ThreadMetadata::try_from))
-            .transpose()
+        row.map(|row| self.read_thread_metadata(&row)).transpose()
     }
 
     /// Permanently promote a thread, preserving its canonical name or a legacy-visible fallback.
@@ -363,9 +365,12 @@ ON CONFLICT(child_thread_id) DO NOTHING
             None => {}
         }
         let row = builder.build().fetch_optional(self.pool.as_ref()).await?;
-        Ok(row
-            .and_then(|r| r.try_get::<String, _>("rollout_path").ok())
-            .map(PathBuf::from))
+        row.map(|row| {
+            row.try_get::<String, _>("rollout_path")
+                .map(|path| self.decode_path(Rollout, path.into()))
+        })
+        .transpose()
+        .map_err(Into::into)
     }
 
     /// Swap one thread's rollout path only when it still matches the expected path.
@@ -378,11 +383,27 @@ ON CONFLICT(child_thread_id) DO NOTHING
         expected: &Path,
         replacement: &Path,
     ) -> anyhow::Result<bool> {
+        let stored = if self.storage_paths.is_some() {
+            let Some(stored) =
+                sqlx::query_scalar::<_, String>("SELECT rollout_path FROM threads WHERE id = ?")
+                    .bind(id.to_string())
+                    .fetch_optional(self.pool.as_ref())
+                    .await?
+            else {
+                return Ok(false);
+            };
+            if self.decode_path(Rollout, PathBuf::from(&stored)) != expected {
+                return Ok(false);
+            }
+            stored
+        } else {
+            expected.display().to_string()
+        };
         let result =
             sqlx::query("UPDATE threads SET rollout_path = ? WHERE id = ? AND rollout_path = ?")
-                .bind(replacement.display().to_string())
+                .bind(self.encode_path(Rollout, replacement))
                 .bind(id.to_string())
-                .bind(expected.display().to_string())
+                .bind(stored)
                 .execute_with_busy_retry(self.pool.as_ref())
                 .await?;
         Ok(result.rows_affected() == 1)
@@ -422,8 +443,7 @@ ON CONFLICT(child_thread_id) DO NOTHING
         builder.push(" AND threads.title = ");
         builder.push_bind(title);
         if let Some(cwd) = cwd {
-            builder.push(" AND threads.cwd = ");
-            builder.push_bind(cwd.display().to_string());
+            push_cwd_predicate(&mut builder, [cwd], self.storage_paths.as_deref());
         }
         push_thread_order_and_limit(
             &mut builder,
@@ -435,8 +455,7 @@ ON CONFLICT(child_thread_id) DO NOTHING
         );
 
         let row = builder.build().fetch_optional(self.pool.as_ref()).await?;
-        row.map(|row| ThreadRow::try_from_row(&row).and_then(crate::ThreadMetadata::try_from))
-            .transpose()
+        row.map(|row| self.read_thread_metadata(&row)).transpose()
     }
 
     /// List threads using the underlying database.
@@ -484,13 +503,19 @@ ON CONFLICT(child_thread_id) DO NOTHING
         let limit = page_size.saturating_add(1);
 
         let mut builder = QueryBuilder::<Sqlite>::new("");
-        push_list_threads_query(&mut builder, filters, relation_filter, limit);
+        push_list_threads_query_with_paths(
+            &mut builder,
+            filters,
+            relation_filter,
+            limit,
+            self.storage_paths.as_deref(),
+        );
 
         let rows = builder.build().fetch_all(self.pool.as_ref()).await?;
         let mut items = Vec::with_capacity(rows.len());
         let mut parent_thread_ids = std::collections::HashMap::new();
         for row in rows {
-            let item = ThreadRow::try_from_row(&row).and_then(ThreadMetadata::try_from)?;
+            let item = self.read_thread_metadata(&row)?;
             if relation_filter.is_some()
                 && let Some(parent_thread_id) =
                     row.try_get::<Option<String>, _>("parent_thread_id")?
@@ -637,7 +662,7 @@ ON CONFLICT(id) DO NOTHING
             "#,
         )
         .bind(metadata.id.to_string())
-        .bind(metadata.rollout_path.display().to_string())
+        .bind(self.encode_path(Rollout, &metadata.rollout_path))
         .bind(datetime_to_epoch_seconds(metadata.created_at))
         .bind(datetime_to_epoch_seconds(updated_at))
         .bind(datetime_to_epoch_seconds(recency_at))
@@ -666,7 +691,7 @@ ON CONFLICT(id) DO NOTHING
                 .as_ref()
                 .map(crate::extract::enum_to_string),
         )
-        .bind(metadata.cwd.display().to_string())
+        .bind(self.encode_path(WorkingDirectory, &metadata.cwd))
         .bind(metadata.cli_version.as_str())
         .bind(metadata.title.as_str())
         .bind(metadata.name.as_deref())
@@ -1053,7 +1078,7 @@ ON CONFLICT(id) DO UPDATE SET
             "#,
         )
         .bind(metadata.id.to_string())
-        .bind(metadata.rollout_path.display().to_string())
+        .bind(self.encode_path(Rollout, &metadata.rollout_path))
         .bind(datetime_to_epoch_seconds(metadata.created_at))
         .bind(datetime_to_epoch_seconds(updated_at))
         .bind(datetime_to_epoch_seconds(insert_recency_at))
@@ -1082,7 +1107,7 @@ ON CONFLICT(id) DO UPDATE SET
                 .as_ref()
                 .map(crate::extract::enum_to_string),
         )
-        .bind(metadata.cwd.display().to_string())
+        .bind(self.encode_path(WorkingDirectory, &metadata.cwd))
         .bind(metadata.cli_version.as_str())
         .bind(metadata.title.as_str())
         .bind(metadata.name.as_deref())
@@ -1298,11 +1323,22 @@ ON CONFLICT(id) DO UPDATE SET
     }
 }
 
+#[cfg(test)]
 fn push_list_threads_query(
     builder: &mut QueryBuilder<Sqlite>,
     filters: ThreadFilterOptions<'_>,
     relation_filter: Option<crate::ThreadRelationFilter>,
     limit: usize,
+) {
+    push_list_threads_query_with_paths(builder, filters, relation_filter, limit, None);
+}
+
+fn push_list_threads_query_with_paths(
+    builder: &mut QueryBuilder<Sqlite>,
+    filters: ThreadFilterOptions<'_>,
+    relation_filter: Option<crate::ThreadRelationFilter>,
+    limit: usize,
+    storage_paths: Option<&dyn StoragePathPolicy>,
 ) {
     if let Some(ids) = filters.included_thread_ids {
         // Materialize only the requested primary keys before SQLite considers a scope or sort index.
@@ -1386,6 +1422,7 @@ WITH RECURSIVE subtree(child_thread_id, parent_thread_id) AS (
         },
         /*include_thread_id_tiebreaker*/ true,
         relation_filter,
+        storage_paths,
     );
     if use_interactive_source_literals {
         builder.push(" AND threads.source IN (");
@@ -1555,7 +1592,38 @@ pub(super) fn push_thread_filters<'a>(
         options,
         include_thread_id_tiebreaker,
         /*relation_filter*/ None,
+        None,
     );
+}
+
+fn push_cwd_predicate<'a>(
+    builder: &mut QueryBuilder<Sqlite>,
+    paths: impl IntoIterator<Item = &'a Path>,
+    policy: Option<&dyn StoragePathPolicy>,
+) {
+    builder.push(" AND (threads.cwd IN (");
+    let mut values = builder.separated(", ");
+    let mut legacy = Vec::new();
+    for path in paths {
+        match policy {
+            Some(policy) => {
+                let stored = policy.encode(WorkingDirectory, path);
+                values.push_bind(stored.display().to_string());
+                if stored != path {
+                    values.push_bind(path.display().to_string());
+                    legacy.extend(policy.legacy_cwd_globs(path));
+                }
+            }
+            None => {
+                values.push_bind(path.display().to_string());
+            }
+        }
+    }
+    values.push_unseparated(")");
+    for pattern in legacy {
+        builder.push(" OR threads.cwd GLOB ").push_bind(pattern);
+    }
+    builder.push(")");
 }
 
 fn push_thread_filters_with_preview<'a>(
@@ -1563,6 +1631,7 @@ fn push_thread_filters_with_preview<'a>(
     options: ThreadFilterOptions<'a>,
     include_thread_id_tiebreaker: bool,
     relation_filter: Option<crate::ThreadRelationFilter>,
+    storage_paths: Option<&dyn StoragePathPolicy>,
 ) {
     let ThreadFilterOptions {
         included_thread_ids: _,
@@ -1639,12 +1708,11 @@ fn push_thread_filters_with_preview<'a>(
             builder.push(" AND 1 = 0");
         }
         Some(cwd_filters) => {
-            builder.push(" AND threads.cwd IN (");
-            let mut separated = builder.separated(", ");
-            for cwd in cwd_filters {
-                separated.push_bind(cwd.display().to_string());
-            }
-            separated.push_unseparated(")");
+            push_cwd_predicate(
+                builder,
+                cwd_filters.iter().map(PathBuf::as_path),
+                storage_paths,
+            );
         }
         None => {}
     }

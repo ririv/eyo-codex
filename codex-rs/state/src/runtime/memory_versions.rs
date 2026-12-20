@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 //! Creates isolated v2 memory state on demand while sharing the source thread catalog.
 //! Reset and thread deletion always cover every existing version.
 
@@ -18,7 +19,11 @@ impl StateRuntime {
                 .memories_v2
                 .get_or_try_init(|| async {
                     let pool = self.sqlite.open_memories_v2_db().await?;
-                    Ok(MemoryStore::new(Arc::new(pool), Arc::clone(&self.pool)))
+                    Ok(MemoryStore::new(
+                        Arc::new(pool),
+                        Arc::clone(&self.pool),
+                        self.storage_paths.clone(),
+                    ))
                 })
                 .await
                 .cloned(),

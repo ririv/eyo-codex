@@ -1,6 +1,8 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 //! Acquires executor inventories without activation and replays safe reads after recovery.
 
 use super::Environment;
+use super::EnvironmentConnection;
 use crate::DiscoverV2CapabilitiesRequest;
 use crate::DiscoverV2CapabilitiesResponse;
 use crate::EnvironmentInfo;
@@ -17,9 +19,9 @@ pub fn supports_capability_discovery_v2(info: &EnvironmentInfo) -> bool {
 impl Environment {
     /// Identifies the initialized executor session; transport recovery preserves this ID.
     pub(crate) async fn executor_session_id(&self) -> Result<Option<String>, ExecServerError> {
-        match &self.remote_client {
-            Some(client) => Ok(client.get().await?.session_id()),
-            None => Ok(None),
+        match &self.connection {
+            EnvironmentConnection::ExecServer(client) => Ok(client.get().await?.session_id()),
+            EnvironmentConnection::Local | EnvironmentConnection::ComposedRemote { .. } => Ok(None),
         }
     }
 
@@ -29,9 +31,9 @@ impl Environment {
         &self,
         params: DiscoverV2CapabilitiesRequest,
     ) -> Result<DiscoverV2CapabilitiesResponse, ExecServerError> {
-        let Some(client) = &self.remote_client else {
+        let EnvironmentConnection::ExecServer(client) = &self.connection else {
             return Err(ExecServerError::Protocol(
-                "capabilities/discoverV2 requires a remote environment".to_string(),
+                "capabilities/discoverV2 requires an exec-server connection".to_string(),
             ));
         };
         let connection_state = client.subscribe_connection_state();

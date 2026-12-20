@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 use std::borrow::Cow;
 use std::path::Path;
 use std::path::PathBuf;
@@ -90,7 +91,7 @@ async fn attached_history_start(path: &Path, start: u64) -> std::io::Result<u64>
         let Some(line) = reader.next_line().await? else {
             break;
         };
-        let Ok(line) = codex_rollout::parse_rollout_line(&line) else {
+        let Ok(line) = codex_rollout::parse_rollout_line_at(path, &line) else {
             break;
         };
         match line.item {

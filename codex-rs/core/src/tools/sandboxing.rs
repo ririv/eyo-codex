@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 //! Shared approvals and sandboxing traits used by tool runtimes.
 //!
 //! Consolidates the approval flow primitives (`ApprovalDecision`, `ApprovalStore`,
@@ -13,6 +14,7 @@ use crate::session::turn_context::TurnEnvironment;
 use crate::state::SessionServices;
 use crate::tools::hook_names::HookToolName;
 use crate::tools::network_approval::NetworkApprovalSpec;
+use codex_exec_server::ProcessFileSystemIsolation;
 use codex_file_system::FileSystemSandboxContext;
 use codex_file_system::WindowsSandboxSelection;
 use codex_network_proxy::ManagedNetworkSandboxContext;
@@ -547,6 +549,7 @@ impl<'a> SandboxAttempt<'a> {
         network_proxy_launch: Option<RemoteNetworkProxyLaunchConfig>,
         additional_permissions: Option<&AdditionalPermissionProfile>,
         options: ExecOptions,
+        process_filesystem_isolation: ProcessFileSystemIsolation,
     ) -> Result<crate::sandboxing::ExecRequest, CodexErr> {
         let exec_server_permissions =
             effective_permission_profile(self.exec_server_permissions, additional_permissions);
@@ -580,6 +583,10 @@ impl<'a> SandboxAttempt<'a> {
         if self.sandbox_requested {
             exec_request.exec_server_enforce_managed_network =
                 self.enforce_managed_network && !proxy_disabled;
+        }
+        if self.sandbox_requested
+            && process_filesystem_isolation == ProcessFileSystemIsolation::PerCommand
+        {
             exec_request.exec_server_sandbox = Some(FileSystemSandboxContext {
                 permissions: exec_server_permissions,
                 sandbox_override: self.sandbox_override,

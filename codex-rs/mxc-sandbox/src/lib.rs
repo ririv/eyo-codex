@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 //! Native Windows MXC helper. Policy conversion is portable; execution requires
 //! a usable process security environment and never enters MXC's ACL fallbacks.
 
@@ -5,7 +6,7 @@
 mod availability;
 #[cfg(windows)]
 mod native;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, all(test, not(any(target_os = "android", target_os = "ios")))))]
 mod policy;
 mod transport;
 #[cfg(windows)]
@@ -179,6 +180,6 @@ pub fn run_main() -> ! {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(any(target_os = "android", target_os = "ios"))))]
 #[path = "policy_tests.rs"]
 mod tests;

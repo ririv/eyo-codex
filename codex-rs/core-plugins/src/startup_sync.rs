@@ -1,9 +1,11 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 use std::fs::File;
 use std::path::Path;
 use std::path::PathBuf;
 use std::process::Command;
 use std::process::Output;
 use std::process::Stdio;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use self::http_client::StartupSyncHttpClient;
@@ -19,6 +21,26 @@ use tracing::warn;
 use zip::ZipArchive;
 
 mod http_client;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CuratedSyncStatus {
+    Idle,
+    Checking,
+    Downloading,
+    Updating,
+    Ready,
+    Failed,
+}
+
+pub(crate) static CURATED_SYNC: Mutex<CuratedSyncStatus> = Mutex::new(CuratedSyncStatus::Idle);
+
+pub fn curated_sync_status() -> CuratedSyncStatus {
+    *CURATED_SYNC.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub(crate) fn report_curated_sync(status: CuratedSyncStatus) {
+    *CURATED_SYNC.lock().unwrap_or_else(|e| e.into_inner()) = status;
+}
 
 const GITHUB_API_BASE_URL: &str = "https://api.github.com";
 const GITHUB_API_ACCEPT_HEADER: &str = "application/vnd.github+json";
@@ -79,7 +101,10 @@ pub fn sync_openai_plugins_repo(
     http_client_factory: HttpClientFactory,
 ) -> Result<String, String> {
     // Keep Git-only egress working without trusting workspace PATH entries.
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let git_binary = codex_utils_path::system_executable("git");
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let git_binary: Option<PathBuf> = None;
     // Apple's /usr/bin/git is an installer shim when developer tools are absent.
     // The resolver prefers the real CLT/Xcode executable when installed.
     #[cfg(target_os = "macos")]
@@ -104,6 +129,9 @@ fn sync_openai_plugins_repo_with_transport_overrides(
 
     let git_sync_result = match git_binary {
         Some(git_binary) => sync_openai_plugins_repo_via_git(codex_home, git_binary),
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        None => sync_curated_via_mobile_git(codex_home),
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
         None => Err("no Git executable found in trusted installation directories".to_string()),
     };
 
@@ -114,13 +142,14 @@ fn sync_openai_plugins_repo_with_transport_overrides(
             Ok(remote_sha)
         }
         Err(err) => {
-            if git_binary.is_some() {
+            if git_binary.is_some() || cfg!(any(target_os = "android", target_os = "ios")) {
                 emit_curated_plugins_startup_sync_metric("git", "failure");
                 warn!(
                     error = %err,
                     "git sync failed for curated plugin sync; falling back to GitHub HTTP"
                 );
             }
+            report_curated_sync(CuratedSyncStatus::Checking);
             match sync_openai_plugins_repo_via_http(codex_home, api_base_url, http_client_factory) {
                 Ok(remote_sha) => {
                     emit_curated_plugins_startup_sync_metric("http", "success");
@@ -182,6 +211,39 @@ fn lock_curated_plugins_startup_sync(codex_home: &Path) -> Result<File, String> 
     Ok(lock_file)
 }
 
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn sync_curated_via_mobile_git(codex_home: &Path) -> Result<String, String> {
+    let url = OPENAI_PLUGINS_GIT_URL;
+    let timeout = CURATED_PLUGINS_GIT_TIMEOUT;
+    let remote_sha = infinity_plugin_git::remote_revision(url, None, timeout)?;
+    if has_local_curated_plugins_snapshot(codex_home)
+        && read_curated_plugins_sha(codex_home).as_ref() == Some(&remote_sha)
+    {
+        return Ok(remote_sha);
+    }
+
+    report_curated_sync(CuratedSyncStatus::Downloading);
+    let repo_path = curated_plugins_repo_path(codex_home);
+    let stage = prepare_curated_repo_parent_and_temp_dir(&repo_path)?;
+    let (stage, fetched_sha) = infinity_plugin_git::stage_upgrade(
+        url,
+        Some(&remote_sha),
+        &[],
+        stage,
+        TempDir::path,
+        timeout,
+    )?;
+    if fetched_sha != remote_sha {
+        return Err(format!(
+            "curated plugins fetch HEAD mismatch: expected {remote_sha}, got {fetched_sha}"
+        ));
+    }
+    ensure_marketplace_manifest_exists(stage.path())?;
+    activate_curated_repo(&repo_path, stage)?;
+    write_curated_plugins_sha(&curated_plugins_sha_path(codex_home), &remote_sha)?;
+    Ok(remote_sha)
+}
+
 fn sync_openai_plugins_repo_via_git(
     codex_home: &Path,
     git_binary: &Path,
@@ -195,6 +257,7 @@ fn sync_openai_plugins_repo_via_git(
         return Ok(remote_sha);
     }
 
+    report_curated_sync(CuratedSyncStatus::Downloading);
     let staged_repo_dir = prepare_curated_repo_parent_and_temp_dir(&repo_path)?;
     run_git_in_repo(
         staged_repo_dir.path(),
@@ -325,6 +388,7 @@ fn sync_openai_plugins_repo_via_http(
     }
 
     let staged_repo_dir = prepare_curated_repo_parent_and_temp_dir(&repo_path)?;
+    report_curated_sync(CuratedSyncStatus::Downloading);
     let zipball_bytes = runtime.block_on(fetch_curated_repo_zipball(
         &http_clients,
         api_base_url,
@@ -350,6 +414,7 @@ fn sync_openai_plugins_repo_via_backup_archive(
         .map_err(|err| format!("failed to create curated plugins sync runtime: {err}"))?;
     let staged_repo_dir = prepare_curated_repo_parent_and_temp_dir(&repo_path)?;
     let http_clients = StartupSyncHttpClient::new(http_client_factory);
+    report_curated_sync(CuratedSyncStatus::Downloading);
     let zipball_bytes = runtime.block_on(fetch_curated_repo_backup_archive_zip(
         &http_clients,
         backup_archive_api_url,

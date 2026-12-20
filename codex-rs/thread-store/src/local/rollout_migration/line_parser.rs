@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 //! Makes historical rollout JSON parse like today's protocol types.
 //!
 //! Legacy rollouts span a bunch of old wire shapes: renamed fields, old sandbox policy layouts,
@@ -18,7 +19,10 @@ use serde_json::Value;
 /// Parse one legacy rollout line after applying narrowly scoped compatibility
 /// rewrites for historical wire shapes that current protocol types no longer
 /// accept.
-pub(super) fn parse_legacy_rollout_line(bytes: &[u8]) -> Result<Option<RolloutLine>, String> {
+pub(super) fn parse_legacy_rollout_line(
+    path: &std::path::Path,
+    bytes: &[u8],
+) -> Result<Option<RolloutLine>, String> {
     if bytes.iter().all(u8::is_ascii_whitespace) {
         return Ok(None);
     }
@@ -27,10 +31,13 @@ pub(super) fn parse_legacy_rollout_line(bytes: &[u8]) -> Result<Option<RolloutLi
     // payloads fail serde_json's streaming enum path but deserialize correctly
     // once their tagged object shape has been materialized.
     let value = serde_json::from_slice::<Value>(bytes).map_err(|error| error.to_string())?;
-    parse_legacy_rollout_value(value)
+    parse_legacy_rollout_value(path, value)
 }
 
-pub(super) fn parse_legacy_rollout_value(mut value: Value) -> Result<Option<RolloutLine>, String> {
+pub(super) fn parse_legacy_rollout_value(
+    path: &std::path::Path,
+    mut value: Value,
+) -> Result<Option<RolloutLine>, String> {
     if should_skip_retired_record(&value) {
         return Ok(None);
     }
@@ -38,6 +45,7 @@ pub(super) fn parse_legacy_rollout_value(mut value: Value) -> Result<Option<Roll
     normalize_legacy_sandbox_policy(&mut value);
     normalize_legacy_rate_limit_resets(&mut value);
     normalize_legacy_review_entry(&mut value);
+    codex_rollout::decode_paths_at(path, &mut value);
     normalize_legacy_command_cwd(&mut value)?;
     codex_rollout::decode_rollout_line(value)
         .map(Some)

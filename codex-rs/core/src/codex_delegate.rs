@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 use std::sync::Arc;
 
 use crate::session::Submission;
@@ -103,6 +104,13 @@ pub(crate) async fn run_codex_thread_interactive(
     };
     let mut thread_extension_init = codex_extension_api::ExtensionDataInit::default();
     thread_extension_init.insert(isolation);
+    if let Some(provider) = parent_session
+        .services
+        .thread_extension_data
+        .get::<Arc<dyn infinity_exec_hooks::local::LocalProcessSpawnProvider>>()
+    {
+        thread_extension_init.insert(Arc::clone(provider.as_ref()));
+    }
     parent_session
         .services
         .model_client

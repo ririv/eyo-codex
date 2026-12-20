@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
@@ -179,6 +180,22 @@ pub trait ContextContributor: Send + Sync {
 /// extension-private thread state and retain any session capabilities supplied
 /// by the host. Other heavy dependencies belong on the extension value.
 pub trait ThreadLifecycleContributor<C: Sync>: Send + Sync {
+    /// 是否在创建本地历史时记录模型账号身份；不影响模型请求认证。
+    /// 宿主贡献器可明确退出，默认保留上游的账号归属行为。
+    fn records_creator_identity(&self, _config: &C) -> bool {
+        true
+    }
+
+    /// 仅转换重建模型上下文的输入，不改变持久历史或分支的位置计数。
+    /// 默认借用原始记录；需要转换的贡献器才创建副本，按注册顺序组合。
+    fn prepare_model_history<'a>(
+        &self,
+        _config: &C,
+        history: std::borrow::Cow<'a, [codex_history::RolloutItem]>,
+    ) -> std::borrow::Cow<'a, [codex_history::RolloutItem]> {
+        history
+    }
+
     /// Called after host startup has initialized the thread-scoped store.
     fn on_thread_start<'a>(&'a self, input: ThreadStartInput<'a, C>) -> ExtensionFuture<'a, ()> {
         Box::pin(async move {

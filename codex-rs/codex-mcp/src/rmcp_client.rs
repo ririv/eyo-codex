@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 //! RMCP client lifecycle for MCP server connections.
 //!
 //! This module owns startup of individual RMCP clients: building the transport,
@@ -1697,6 +1698,14 @@ pub(crate) async fn make_rmcp_client(
                 return RmcpClient::new_parent_socket_client(socket.clone(), mode)
                     .await
                     .map_err(|err| StartupOutcomeError::from(anyhow!(err)));
+            }
+            if resolved_environment
+                .as_ref()
+                .is_some_and(|environment| !environment.supports_process_execution())
+            {
+                return Err(StartupOutcomeError::from(anyhow!(
+                    "stdio MCP server `{server_name}` requires process execution in its environment"
+                )));
             }
             let command_os: OsString = command.into();
             let args_os: Vec<OsString> = args.into_iter().map(Into::into).collect();

@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 //! Bind filesystem and network inputs for sandbox preparation on the execution host.
 
 use crate::SandboxExecRequest;
@@ -84,6 +85,11 @@ impl WrappedSandboxCommand {
     /// The backend that will enforce this launch.
     pub fn backend(&self) -> SandboxType {
         self.request.sandbox
+    }
+
+    /// Adds environment values for resources inherited by the final process.
+    pub fn extend_child_environment(&mut self, values: impl IntoIterator<Item = (String, String)>) {
+        self.request.env.extend(values);
     }
 
     /// Inspect launch dependencies with the controller's approval observation.

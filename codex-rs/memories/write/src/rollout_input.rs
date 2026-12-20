@@ -1,3 +1,4 @@
+// ririv 为 Eyo 修改了本文件。修改说明见仓库根目录 INFINITY-MODIFICATIONS.md。
 //! Reads recent rollout evidence and selects v2 input by provenance in chronological order.
 //! Human replies retain their questions; message media is replaced with placeholders.
 //! Budgets use the same token estimate as the rest of the memory pipeline.
@@ -44,7 +45,7 @@ pub(crate) async fn read_recent_rollout_items(path: &Path) -> anyhow::Result<Vec
             .read_line(&mut header)?;
         anyhow::ensure!(
             matches!(
-                codex_rollout::parse_rollout_line(&header)?.item,
+                codex_rollout::parse_rollout_line_at(&path, &header)?.item,
                 RolloutItem::SessionMeta(_)
             ),
             "memory extraction requires valid session metadata within the record limit"
@@ -53,7 +54,7 @@ pub(crate) async fn read_recent_rollout_items(path: &Path) -> anyhow::Result<Vec
         let mut remaining = MAX_ROLLOUT_BYTES;
         let mut items = Vec::new();
         while !stop.is_closed() {
-            let Some(outcome) = scanner.scan_next_rollout_line()? else {
+            let Some(outcome) = scanner.scan_next_rollout_line_at(&path)? else {
                 break;
             };
             let ScanOutcome::Parsed(mut line) = outcome else {
